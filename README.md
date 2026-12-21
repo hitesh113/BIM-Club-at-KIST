@@ -9,7 +9,7 @@ npm install
 npm run dev:all
 ```
 
-The `dev:all` script starts both Vite and the local eSewa backend. Open the Vite URL printed in the terminal. Use `npm run build` to create a production build and `npm run lint` to run Oxlint.
+The `dev:all` script starts both Vite and the local eSewa backend. If the command is not found, install the project dependencies with `npm install`, then run `npm run dev:all` again. Open the Vite URL printed in the terminal. Use `npm run build` to create a production build and `npm run lint` to run Oxlint.
 
 ## Supabase configuration
 
@@ -48,9 +48,9 @@ APP_BASE_URL=http://localhost:5173
 SUPABASE_SERVICE_ROLE_KEY=replace-with-server-only-service-role-key
 ```
 
-The eSewa server also reads `VITE_ESEWA_MERCHANT_CODE` and `VITE_ESEWA_PRODUCT_CODE` from the local environment unless `ESEWA_MERCHANT_CODE` or `ESEWA_PRODUCT_CODE` is set explicitly. Keep `SUPABASE_SERVICE_ROLE_KEY` and the eSewa secret only in the server environment; never expose them through a `VITE_` variable or commit populated values. Set `APP_BASE_URL` to the frontend's deployed HTTPS origin in production. Paid-event success callbacks return to the root URL without query parameters because eSewa appends its signed `data` parameter; the backend identifies the event from the verified transaction.
+The eSewa server also reads `VITE_ESEWA_MERCHANT_CODE` and `VITE_ESEWA_PRODUCT_CODE` from the local environment unless `ESEWA_MERCHANT_CODE` or `ESEWA_PRODUCT_CODE` is set explicitly. Keep `SUPABASE_SERVICE_ROLE_KEY` and the eSewa secret only in the server environment; never expose them through a `VITE_` variable or commit populated values. Set `APP_BASE_URL` to the frontend's deployed HTTPS origin in production, and restart the backend after changing its environment. Paid-event success callbacks return to the root URL without query parameters because eSewa appends its signed `data` parameter; the backend identifies the event from the verified transaction. The callback signature is checked against eSewa's returned `signed_field_names` in the exact listed order.
 
-Run the full local stack with `npm run dev:all` so the frontend and the `/api/esewa/*` routes are available together. Configure eSewa sandbox/live merchant credentials and apply `supabase/migrations/007_paid_event_registration.sql` after migrations `001` through `006` before creating or editing events. This migration adds the `is_paid` and `price` fields that the event editor saves, in addition to paid-registration support.
+Run the full local stack with `npm run dev:all` so the frontend and the `/api/esewa/*` routes are available together. Configure eSewa sandbox/live merchant credentials and apply `supabase/migrations/007_paid_event_registration.sql` after migrations `001` through `006` before creating or editing events. This migration adds the `is_paid` and `price` fields that the event editor saves, in addition to paid-registration support. For event payments, the backend constructs the success callback from `APP_BASE_URL`; the `VITE_ESEWA_SUCCESS_URL` and `VITE_ESEWA_FAILURE_URL` values do not override the paid-event callback.
 
 ## Authentication
 
@@ -70,7 +70,7 @@ Workspace roles come from `public.profiles.role`; there is no client-side role s
 
 - **QR-based attendance verification:** Participants receive an individual QR code for each active registration. BOD/Admin users can use the device camera to decode those codes through `html5-qrcode`; the server validates the active registration, blocks duplicate check-ins, records attendance, and updates the registration and points atomically.
 - **Event management:** Admins and BOD users can create and edit events; only admins can permanently delete events. Deleting an event also removes its registrations and attendance records through database cascades.
-- **File management:** Staff uploads binary files to the private `club-private-files` Storage bucket and records metadata in `public.files`. Members can preview PDFs, images, text-based files, DOCX text, and XLSX worksheets in the site and download originals; other formats remain downloadable.
+- **File management:** Staff uploads binary files to the private `club-private-files` Storage bucket and records metadata in `public.files`. Members can preview PDFs, images, text-based files, DOCX text, and XLSX worksheets in the site and download originals; other formats remain downloadable. Only admins can delete club files; deletion removes both the Storage object and its database record.
 - **Donations:** Participants can record pending NPR contributions. Admin-recorded donations are stored in the live ledger; this does not process payments.
 - **Attendance, reports, and leaderboard:** Metrics and charts are derived from current Supabase records.
 - **Notifications and activity log:** Notifications are filtered by Supabase RLS, track per-member read state, and refresh with live changes. Publishing an event sends a notification to club members. Activity entries are read from the database.
@@ -100,7 +100,7 @@ The app requires the Supabase schema, access policies, Storage buckets, and Real
 4. `supabase/migrations/004_member_profiles_realtime_notifications.sql` adds private profile-photo Storage and Realtime support for notifications.
 5. `supabase/migrations/005_realtime_club_data.sql` enables Realtime for the remaining club data tables.
 6. `supabase/migrations/006_fix_club_file_storage_reads.sql` fixes the private-file read policy so it compares file metadata with the Storage object's full key, and restricts file deletion policies to administrators. Apply this migration on existing projects to ensure files can be previewed, downloaded, and deleted by admins only.
-7. `supabase/migrations/007_paid_event_registration.sql` adds paid event prices, payment intents, and server-confirmed eSewa registrations.
+7. `supabase/migrations/007_paid_event_registration.sql` adds paid event prices, payment intents, and server-confirmed eSewa registrations. Apply it before using the paid-event fields in the event editor.
 
 For an existing installation, first identify which migrations have already been applied and run only the unapplied migrations, preserving this order. Review each SQL file and confirm the Dashboard is connected to the intended project before running it. The migrations do not populate demo records; existing event rows are preserved, and new members are created as `participant` profiles by the Supabase Auth trigger when they sign up. Configure the app's Supabase URL and publishable key as described above.
 
