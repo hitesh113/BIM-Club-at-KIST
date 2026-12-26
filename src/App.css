@@ -697,3 +697,40 @@ button:disabled{cursor:not-allowed}
   width: min(100%, 60rem);
   margin: 2rem auto 0;
 }
+
+.bod-admin-panel{margin-bottom:13px;overflow:hidden}
+.bod-years{padding:0 17px 16px}
+.bod-year-row{min-height:55px;padding:9px 0;display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid #edf1f4}
+.bod-year-row>div{display:grid;gap:4px}
+.bod-year-row b{color:var(--bim-navy);font-size:11px}
+.bod-year-row small,.bod-admin-note{color:#78899a;font-size:9px}
+.bod-current-label,.bod-membership-status{padding:5px 8px;border-radius:999px;font-size:9px;font-weight:700}
+.bod-current-label,.bod-status-active{background:#e7f5f9;color:#176b8f}
+.bod-status-inactive{background:#fff3dc;color:#896515}
+.bod-year-form{padding-top:12px;display:flex;align-items:end;gap:10px}
+.bod-year-form .form-label{width:min(100%,230px);margin:0}
+.bod-year-form .button{min-height:40px}
+.bod-management-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}
+.bod-admin-form{padding:14px 17px 17px;display:grid;gap:4px}
+.bod-admin-form .form-label{margin-bottom:9px}
+.bod-admin-form>.button{justify-self:start;margin-top:4px}
+.bod-admin-note{margin-top:7px;line-height:1.6}
+.bod-members-table select{max-width:230px;min-height:32px;padding:4px 7px;border:1px solid #dce5ec;border-radius:4px;background:#fff;color:var(--bim-navy);font-size:10px}
+.bod-permission-groups{padding:0 16px 16px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.bod-permission-group{align-self:start;border:1px solid #e2e9ef;border-radius:6px;background:#fff}
+.bod-permission-group summary{min-height:44px;padding:0 11px;display:flex;align-items:center;gap:9px;cursor:pointer;list-style:none}
+.bod-permission-group summary::-webkit-details-marker{display:none}
+.bod-permission-group summary b{flex:1;color:var(--bim-navy);font-size:10px}
+.bod-permission-group summary span{color:#7b8a99;font-size:8px}
+.bod-permission-group summary svg{color:var(--bim-blue);transition:transform .15s}
+.bod-permission-group[open] summary svg{transform:rotate(180deg)}
+.bod-permission-list{padding:3px 11px 9px;border-top:1px solid #edf1f4}
+.bod-permission-toggle{min-height:37px;display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid #f0f3f5}
+.bod-permission-toggle:last-child{border-bottom:0}
+.bod-permission-toggle>span{display:grid;gap:3px}
+.bod-permission-toggle b{color:#50677c;font-size:9px;font-weight:600;text-transform:capitalize}
+.bod-permission-toggle small{color:#95a2af;font-size:8px}
+.bod-permission-toggle input{width:15px;height:15px;accent-color:var(--bim-blue)}
+
+@media(max-width:900px){.bod-permission-groups{grid-template-columns:1fr}}
+@media(max-width:700px){.bod-management-grid{grid-template-columns:1fr}.bod-year-form{align-items:stretch;flex-direction:column}.bod-year-form .form-label{width:100%}.bod-year-form .button{align-self:flex-start}.bod-permission-groups{padding-right:10px;padding-left:10px}.bod-permission-group summary span{max-width:112px;text-align:right}.bod-members-table{min-width:760px}.bod-dashboard .metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}

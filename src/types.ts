@@ -103,6 +103,50 @@ export type Member = {
   points: number
 }
 
+export type BoardPermission =
+  | 'dashboard.view'
+  | 'members.view'
+  | 'events.view'
+  | 'events.manage'
+  | 'registrations.view'
+  | 'registrations.manage'
+  | 'attendance.view'
+  | 'attendance.manage'
+  | 'finance.view'
+  | 'finance.manage'
+  | 'documents.view'
+  | 'documents.manage'
+  | 'reports.view'
+  | 'notifications.view'
+  | 'notifications.manage'
+  | 'activity.view'
+  | 'technical.manage'
+  | 'marketing.manage'
+  | 'training.manage'
+  | 'research.manage'
+
+export type BoardMembership = {
+  id: string
+  profileId: string | null
+  memberName: string
+  email: string
+  positionTitle: string
+  displayOrder: number
+  academicYear: string
+  isActive: boolean
+}
+
+export type BoardAcademicYear = {
+  academicYear: string
+  isCurrent: boolean
+}
+
+export type BoardPositionPermission = {
+  positionTitle: string
+  permissionKey: BoardPermission
+  isAllowed: boolean
+}
+
 export type ClubSnapshot = {
   events: ClubEvent[]
   registrations: Registration[]
