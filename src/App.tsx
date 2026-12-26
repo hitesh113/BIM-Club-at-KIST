@@ -145,6 +145,7 @@ function App() {
   const [notificationError, setNotificationError] = useState('')
   const [notificationLiveError, setNotificationLiveError] = useState('')
   const [liveDataError, setLiveDataError] = useState('')
+  const [liveEventError, setLiveEventError] = useState('')
   const [profilePhotoBusy, setProfilePhotoBusy] = useState(false)
   const [profilePhotoError, setProfilePhotoError] = useState('')
   const [activityLog, setActivityLog] = useState(snapshot.activityLog)
@@ -217,19 +218,25 @@ function App() {
     if (!client) return
 
     let refreshTimer: number | undefined
+    let isActive = true
     const channel = client
       .channel('public-events-live')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'events' }, () => {
         if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
         refreshTimer = window.setTimeout(() => { void loadEvents() }, 150)
       })
-      .subscribe((status) => {
-        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-          setLiveDataError('Live event updates are unavailable. Check the Supabase Realtime setup.')
+      .subscribe((status, error) => {
+        if (!isActive) return
+        if (status === 'SUBSCRIBED') {
+          setLiveEventError('')
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          const detail = describeError(error, 'Supabase Realtime did not provide additional error details.')
+          setLiveEventError(`Realtime status: ${status}. ${detail}`)
         }
       })
 
     return () => {
+      isActive = false
       if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
       void client.removeChannel(channel)
     }
@@ -1019,7 +1026,7 @@ function App() {
       </aside>
       <div className="main-column">
         <header className="app-header"><button className="icon-button mobile-menu-button" aria-label="Open navigation" onClick={() => setMenuOpen(true)}><Menu size={20} /></button><div className="breadcrumb"><button className="icon-button back-button" aria-label="Go back" title="Go back" disabled={!canGoBack} onClick={goBack}><ChevronLeft size={16} /></button><span>Workspace</span><ChevronLeft size={14} /><b>{pageTitles[page]}</b></div><div className="header-actions"><button className="icon-button header-search" aria-label="Search events" onClick={() => { navigate(role === 'Participant' ? 'events' : 'manage-events'); setSearch('') }}><Search size={18} /></button><div className="popover-anchor"><button className="icon-button notification-button" aria-label={`Notifications, ${notifications.filter((item) => !item.read && (item.recipient === 'All' || item.recipient === role)).length} unread`} onClick={() => setNotificationOpen(!notificationOpen)}><Bell size={18} />{notifications.some((item) => !item.read && (item.recipient === 'All' || item.recipient === role)) && <i />}</button>{notificationOpen && <div className="popover notification-popover"><div className="popover-title">Notifications <span>{notifications.filter((item) => !item.read && (item.recipient === 'All' || item.recipient === role)).length} unread</span></div>{notificationError && <p className="notification-error" role="alert">{notificationError}</p>}{notifications.filter((item) => item.recipient === 'All' || item.recipient === role).slice(0, 5).map((item) => <button className={`notification-popover-item ${item.read ? '' : 'notification-popover-unread'}`} key={item.id} onClick={() => void openNotification(item)}><b>{item.title}</b><small>{item.detail} · {item.timestamp}</small></button>)}{notifications.filter((item) => item.recipient === 'All' || item.recipient === role).length === 0 && !notificationError && <p className="notification-empty">No notifications yet.</p>}<button className="notification-view-all" onClick={() => { setNotificationOpen(false); navigate('notifications') }}>View all notifications</button></div>}</div><div className="popover-anchor"><button className="header-profile" onClick={() => setProfileOpen(!profileOpen)}><Avatar name={currentMember.name} imageUrl={authProfile?.photoUrl} /><span>{shortName(role, currentMember)}</span><ChevronDown size={14} /></button>{profileOpen && <div className="popover profile-popover"><div className="popover-title">{role} account</div><button className="signout-option" onClick={() => void signOut()}><LogOut size={14} /> Sign out</button></div>}</div></div></header>
-        <main className="page-content">{liveDataError && <div className="event-data-error" role="alert"><span><b>Live club data could not be refreshed.</b><small>{liveDataError}</small></span></div>}<PageHeading page={page} role={role} onCreate={() => startEventEditor()} onNavigate={navigate} canCreateEvents={role !== 'BOD' || boardPermissions.includes('events.manage')} />{renderContent()}</main>
+        <main className="page-content">{liveDataError && <div className="event-data-error" role="alert"><span><b>Live club data could not be refreshed.</b><small>{liveDataError}</small></span></div>}{liveEventError && <div className="event-data-error" role="alert"><span><b>Live event updates are unavailable.</b><small>{liveEventError}</small></span></div>}<PageHeading page={page} role={role} onCreate={() => startEventEditor()} onNavigate={navigate} canCreateEvents={role !== 'BOD' || boardPermissions.includes('events.manage')} />{renderContent()}</main>
       </div>
     </>}
     {publicMode && <main className="public-main">{page !== 'home' && <div className="public-back-row"><button className="icon-button back-button" aria-label="Go back" title="Go back" disabled={!canGoBack} onClick={goBack}><ChevronLeft size={16} /></button></div>}{renderContent()}</main>}
