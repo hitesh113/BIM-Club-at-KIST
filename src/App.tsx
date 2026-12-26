@@ -5,7 +5,7 @@ import {
   Filter, Heart, LayoutDashboard, LogOut, MapPin, Menu, Plus, QrCode, Search,
   Settings2, ShieldCheck, Sparkles, TrendingUp, Users, X, Upload,
   CircleDollarSign, GraduationCap, ChartNoAxesCombined, ClipboardList, Building2,
-  ScanLine, BookOpen, Handshake, UserPlus, Globe, Eye, Trash2,
+  ScanLine, BookOpen, Handshake, UserPlus, Globe, Eye, Trash2, Shield,
 } from 'lucide-react'
 import {
   Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis,
@@ -13,17 +13,18 @@ import {
 import type { Session, User } from '@supabase/supabase-js'
 import { supabase } from './lib/supabase'
 import { completeEsewaEventPayment, hasEsewaConfig, submitEsewaPayment } from './lib/esewa'
+import { boardRepository } from './services/boardRepository'
 import { clubRepository, mockClubRepository } from './services/clubRepository'
-import type { ActivityLogEntry, AttendanceRecord, ClubEvent, ClubFile, ClubSnapshot, Donation, EventStatus, Member, Notification, Registration, Role } from './types'
+import type { ActivityLogEntry, AttendanceRecord, BoardMembership, BoardPermission, ClubEvent, ClubFile, ClubSnapshot, Donation, EventStatus, Member, Notification, Registration, Role } from './types'
 import ImageAccordion from "./components/ImageAccordion/ImageAccordion";
 import './App.css'
 
-type Page = 'home' | 'about' | 'events' | 'event-detail' | 'login' | 'register' | 'dashboard' | 'manage-events' | 'registrations' | 'attendance' | 'files' | 'donations' | 'users' | 'reports' | 'leaderboard' | 'notifications' | 'activity' | 'profile'
+type Page = 'home' | 'about' | 'events' | 'event-detail' | 'login' | 'register' | 'dashboard' | 'manage-events' | 'registrations' | 'attendance' | 'files' | 'donations' | 'users' | 'reports' | 'leaderboard' | 'notifications' | 'activity' | 'profile' | 'bod-management'
 type EventForm = Omit<ClubEvent, 'id'>
 type AuthFeedback = { kind: 'success' | 'error'; message: string } | null
 type AuthProfile = { id: string; full_name: string; email: string | null; role: string; created_at: string; photo_path: string | null; photoUrl: string | null }
 type SpreadsheetSheet = { name: string; rows: string[][]; truncated: boolean }
-const privatePages = new Set<Page>(['dashboard', 'manage-events', 'registrations', 'attendance', 'files', 'donations', 'users', 'reports', 'leaderboard', 'notifications', 'activity', 'profile'])
+const privatePages = new Set<Page>(['dashboard', 'manage-events', 'registrations', 'attendance', 'files', 'donations', 'users', 'reports', 'leaderboard', 'notifications', 'activity', 'profile', 'bod-management'])
 
 const todayDate = () => {
   const now = new Date()
@@ -40,7 +41,7 @@ const pageTitles: Record<Page, string> = {
   home: 'Welcome to BIM Club', about: 'About the club', events: 'Events', 'event-detail': 'Event details',
   login: 'Welcome back', register: 'Join the club', dashboard: 'Overview', 'manage-events': 'Manage events',
   registrations: 'Registrations', attendance: 'Attendance', files: 'Club files', donations: 'Donations',
-  users: 'Members & users', reports: 'Reports', leaderboard: 'Leaderboard', notifications: 'Notifications', activity: 'Activity log', profile: 'My profile',
+  users: 'Members & users', reports: 'Reports', leaderboard: 'Leaderboard', notifications: 'Notifications', activity: 'Activity log', profile: 'My profile', 'bod-management': 'BOD Management',
 }
 const bodMembers: { name: string; position: string; image: string }[] = []
 const homeHeroCards = [
@@ -50,23 +51,54 @@ const homeHeroCards = [
   { title: 'Events', image: 'https://images.unsplash.com/photo-1504384308090-c894fdcc538d?auto=format&fit=crop&w=640&q=85', alt: 'People collaborating at a technology event' },
   { title: 'Community', image: 'https://images.unsplash.com/photo-1528605248644-14dd04022da1?auto=format&fit=crop&w=640&q=85', alt: 'Students sharing ideas around a table' },
 ]
-const navigation: Record<Role, { label: string; page: Page; icon: typeof LayoutDashboard }[]> = {
+type NavigationItem = { label: string; page: Page; icon: typeof LayoutDashboard; permission?: BoardPermission[] }
+const navigation: Record<Role, NavigationItem[]> = {
   Admin: [
     { label: 'Overview', page: 'dashboard', icon: LayoutDashboard }, { label: 'Events', page: 'manage-events', icon: CalendarDays },
     { label: 'Members', page: 'users', icon: Users }, { label: 'Attendance', page: 'attendance', icon: CheckCircle2 },
     { label: 'Donations', page: 'donations', icon: Heart }, { label: 'Club files', page: 'files', icon: FileText },
+    { label: 'BOD Management', page: 'bod-management', icon: Shield },
     { label: 'Reports', page: 'reports', icon: ChartNoAxesCombined }, { label: 'Activity log', page: 'activity', icon: Activity },
   ],
   BOD: [
-    { label: 'Overview', page: 'dashboard', icon: LayoutDashboard }, { label: 'Manage events', page: 'manage-events', icon: CalendarDays },
-    { label: 'Registrations', page: 'registrations', icon: ClipboardList }, { label: 'Attendance', page: 'attendance', icon: CheckCircle2 },
-    { label: 'Scan QR', page: 'attendance', icon: ScanLine }, { label: 'Club files', page: 'files', icon: FileText },
+    { label: 'Dashboard', page: 'dashboard', icon: LayoutDashboard, permission: ['dashboard.view'] },
+    { label: 'Members', page: 'users', icon: Users, permission: ['members.view'] },
+    { label: 'Events', page: 'manage-events', icon: CalendarDays, permission: ['events.manage'] },
+    { label: 'Events', page: 'events', icon: CalendarDays, permission: ['events.view'] },
+    { label: 'Registrations', page: 'registrations', icon: ClipboardList, permission: ['registrations.view', 'registrations.manage'] },
+    { label: 'Attendance', page: 'attendance', icon: CheckCircle2, permission: ['attendance.view', 'attendance.manage'] },
+    { label: 'Finance', page: 'donations', icon: Heart, permission: ['finance.view', 'finance.manage'] },
+    { label: 'Documents', page: 'files', icon: FileText, permission: ['documents.view', 'documents.manage'] },
+    { label: 'Reports', page: 'reports', icon: ChartNoAxesCombined, permission: ['reports.view'] },
+    { label: 'Notifications', page: 'notifications', icon: Bell, permission: ['notifications.view', 'notifications.manage'] },
+    { label: 'Activity', page: 'activity', icon: Activity, permission: ['activity.view'] },
+    { label: 'Profile', page: 'profile', icon: Settings2 },
   ],
   Participant: [
     { label: 'Overview', page: 'dashboard', icon: LayoutDashboard }, { label: 'Explore events', page: 'events', icon: CalendarDays },
     { label: 'My attendance', page: 'attendance', icon: CheckCircle2 }, { label: 'Donations', page: 'donations', icon: Heart },
     { label: 'Leaderboard', page: 'leaderboard', icon: TrendingUp }, { label: 'Notifications', page: 'notifications', icon: Bell },
   ],
+}
+
+const bodPagePermissions: Partial<Record<Page, BoardPermission[]>> = {
+  dashboard: ['dashboard.view'],
+  users: ['members.view'],
+  events: ['events.view', 'events.manage'],
+  'manage-events': ['events.manage'],
+  registrations: ['registrations.view', 'registrations.manage'],
+  attendance: ['attendance.view', 'attendance.manage'],
+  donations: ['finance.view', 'finance.manage'],
+  files: ['documents.view', 'documents.manage'],
+  reports: ['reports.view'],
+  leaderboard: ['reports.view'],
+  notifications: ['notifications.view', 'notifications.manage'],
+  activity: ['activity.view'],
+}
+
+const canAccessBodPage = (page: Page, permissions: BoardPermission[]) => {
+  const requiredPermissions = bodPagePermissions[page]
+  return !requiredPermissions || requiredPermissions.some((permission) => permissions.includes(permission))
 }
 
 const formatDate = (value: string, options: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', year: 'numeric' }) =>
@@ -92,6 +124,8 @@ function App() {
   const [role, setRole] = useState<Role | null>(null)
   const [authUser, setAuthUser] = useState<User | null>(null)
   const [authProfile, setAuthProfile] = useState<AuthProfile | null>(null)
+  const [boardMembership, setBoardMembership] = useState<BoardMembership | null>(null)
+  const [boardPermissions, setBoardPermissions] = useState<BoardPermission[]>([])
   const [authLoading, setAuthLoading] = useState(Boolean(supabase))
   const [authBusy, setAuthBusy] = useState(false)
   const [authFeedback, setAuthFeedback] = useState<AuthFeedback>(null)
@@ -241,6 +275,8 @@ function App() {
     if (!session) {
       setAuthUser(null)
       setAuthProfile(null)
+      setBoardMembership(null)
+      setBoardPermissions([])
       setRole(null)
       setAuthLoading(false)
       setPage((currentPage) => privatePages.has(currentPage) ? 'login' : currentPage)
@@ -258,6 +294,8 @@ function App() {
     if (requestId !== profileRequest.current) return false
     if (error) {
       setAuthProfile(null)
+      setBoardMembership(null)
+      setBoardPermissions([])
       setRole(null)
       setAuthLoading(false)
       setAuthFeedback({ kind: 'error', message: `Signed in, but your profile could not be loaded: ${error.message}` })
@@ -275,8 +313,48 @@ function App() {
     }
     if (requestId !== profileRequest.current) return false
     const profile = { ...data, photoUrl } as AuthProfile
+
+    let nextBoardMembership: BoardMembership | null = null
+    let nextBoardPermissions: BoardPermission[] = []
+    if (profile.role === 'bod') {
+      let boardContext
+      try {
+        boardContext = await boardRepository.loadCurrentAssignment(profile.id)
+      } catch (boardError) {
+        if (requestId !== profileRequest.current) return false
+        setAuthProfile(profile)
+        setBoardMembership(null)
+        setBoardPermissions([])
+        setRole(null)
+        setAuthLoading(false)
+        setAuthFeedback({
+          kind: 'error',
+          message: `Your BOD membership could not be verified: ${describeError(boardError, 'Unable to load BOD permissions.')}`,
+        })
+        setPage((currentPage) => privatePages.has(currentPage) ? 'login' : currentPage)
+        return false
+      }
+      if (!boardContext) {
+        setAuthProfile(profile)
+        setBoardMembership(null)
+        setBoardPermissions([])
+        setRole(null)
+        setAuthLoading(false)
+        setAuthFeedback({
+          kind: 'error',
+          message: 'Your account does not have an active BOD membership for the current academic year. Contact an administrator.',
+        })
+        setPage((currentPage) => privatePages.has(currentPage) ? 'login' : currentPage)
+        return false
+      }
+      nextBoardMembership = boardContext.membership
+      nextBoardPermissions = boardContext.permissions
+    }
+
     setAuthProfile(profile)
     setRole(profile.role === 'admin' ? 'Admin' : profile.role === 'bod' ? 'BOD' : 'Participant')
+    setBoardMembership(nextBoardMembership)
+    setBoardPermissions(nextBoardPermissions)
     setAuthLoading(false)
     try {
       await refreshSnapshot()
@@ -328,6 +406,63 @@ function App() {
       subscription.unsubscribe()
     }
   }, [])
+
+  const boardAuthUserId = role === 'BOD' ? authProfile?.id : null
+  useEffect(() => {
+    const client = supabase
+    if (!client || !boardAuthUserId) return
+
+    let refreshTimer: number | undefined
+    const refreshAuthorization = () => {
+      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
+      refreshTimer = window.setTimeout(() => {
+        void (async () => {
+          try {
+            const { data, error } = await client.auth.getSession()
+            if (error) throw error
+            await syncAuthSession(data.session)
+          } catch (authorizationError) {
+            setBoardMembership(null)
+            setBoardPermissions([])
+            setRole(null)
+            setAuthLoading(false)
+            setAuthFeedback({
+              kind: 'error',
+              message: `BOD access could not be refreshed: ${describeError(authorizationError, 'Unable to verify your current committee assignment.')}`,
+            })
+            setPage((currentPage) => privatePages.has(currentPage) ? 'login' : currentPage)
+          }
+        })()
+      }, 100)
+    }
+
+    const channel = client
+      .channel(`bod-authorization-${boardAuthUserId}`)
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'board_memberships',
+        filter: `profile_id=eq.${boardAuthUserId}`,
+      }, refreshAuthorization)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'board_academic_years' }, refreshAuthorization)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'board_position_permissions' }, refreshAuthorization)
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'profiles',
+        filter: `id=eq.${boardAuthUserId}`,
+      }, refreshAuthorization)
+      .subscribe((status) => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          setAuthFeedback({ kind: 'error', message: 'Live BOD permission updates are unavailable. Your server-side permissions remain enforced.' })
+        }
+      })
+
+    return () => {
+      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
+      void client.removeChannel(channel)
+    }
+  }, [boardAuthUserId])
 
   const notify = (message: string) => {
     setToast(message)
@@ -471,6 +606,14 @@ function App() {
         setAuthFeedback({ kind: 'error', message: 'Please sign in to access your BIM Club workspace.' })
       }
     }
+    if (role === 'BOD' && !canAccessBodPage(target, boardPermissions)) {
+      nextPage = 'dashboard'
+      setAuthFeedback({ kind: 'error', message: 'Your BOD position does not have permission to access that module.' })
+    }
+    if (target === 'bod-management' && role !== 'Admin') {
+      nextPage = role ? 'dashboard' : 'login'
+      setAuthFeedback({ kind: 'error', message: 'Only administrators can manage BOD memberships.' })
+    }
     if (nextPage !== page) {
       pageHistory.current.push(page)
       setCanGoBack(true)
@@ -482,7 +625,11 @@ function App() {
   }
   const goBack = () => {
     let previousPage = pageHistory.current.pop()
-    while (previousPage && privatePages.has(previousPage) && (!authUser || !role)) {
+    while (previousPage && (
+      privatePages.has(previousPage) && (!authUser || !role)
+      || role === 'BOD' && !canAccessBodPage(previousPage, boardPermissions)
+      || previousPage === 'bod-management' && role !== 'Admin'
+    )) {
       previousPage = pageHistory.current.pop()
     }
     setCanGoBack(pageHistory.current.length > 0)
@@ -615,7 +762,12 @@ function App() {
   const startEventEditor = (event?: ClubEvent) => {
     setEventMutationError('')
     setEditingEvent(event ?? null)
-    setEventForm(event ? { ...event } : blankEvent)
+    setEventForm(event
+      ? {
+          ...event,
+          registrationDeadline: event.registrationDeadline > event.date ? event.date : event.registrationDeadline,
+        }
+      : blankEvent)
     setEventModal(true)
   }
   const announcePublishedEvent = async (event: ClubEvent): Promise<string | null> => {
@@ -852,18 +1004,23 @@ function App() {
   }
 
   const publicMode = !role
+  const visibleNavigation = role === 'BOD'
+    ? navigation.BOD
+        .filter((item) => !item.permission || item.permission.some((permission) => boardPermissions.includes(permission)))
+        .filter((item) => !(item.page === 'events' && boardPermissions.includes('events.manage')))
+    : role ? navigation[role] : []
   return <div className="app-shell">
     {publicMode ? <PublicHeader page={page} onNavigate={navigate} onSignIn={() => navigate('login')} /> : <>
       {menuOpen && <button className="mobile-scrim" aria-label="Close navigation" onClick={() => setMenuOpen(false)} />}
       <aside className={`sidebar ${menuOpen ? 'sidebar-open' : ''}`}>
         <button className="brand brand-sidebar" onClick={() => navigate('dashboard')}><span className="brand-mark"><GraduationCap size={21} /></span><span className="brand-copy"><strong>BIM<span>club</span></strong><small>KIST COLLEGE OF MANAGEMENT</small></span></button>
         <div className="workspace-label">WORKSPACE</div>
-        <nav className="side-nav" aria-label="Dashboard navigation">{navigation[role].map(({ label, page: target, icon: Icon }) => <button key={label} className={`side-link ${page === target ? 'side-link-active' : ''}`} onClick={() => navigate(target)}><Icon size={17} /><span>{label}</span>{label === 'Registrations' && <i className="nav-count">{registrations.filter((item) => item.status !== 'Cancelled').length}</i>}</button>)}</nav>
+        <nav className="side-nav" aria-label="Dashboard navigation">{visibleNavigation.map(({ label, page: target, icon: Icon }) => <button key={`${label}-${target}`} className={`side-link ${page === target ? 'side-link-active' : ''}`} onClick={() => navigate(target)}><Icon size={17} /><span>{label}</span>{label === 'Registrations' && <i className="nav-count">{registrations.filter((item) => item.status !== 'Cancelled').length}</i>}</button>)}</nav>
         <div className="sidebar-bottom"><div className="semester-card"><span className="semester-icon"><Building2 size={15} /></span><div><b>KIST BIM Club</b><small>Live workspace</small></div><ChevronDown size={14} /></div><div className="sidebar-user"><Avatar name={currentMember.name} imageUrl={authProfile?.photoUrl} /><div><b>{currentMember.name}</b><small>{role} account</small></div><button className="icon-button" aria-label="Open profile" onClick={() => navigate('profile')}><Settings2 size={16} /></button></div></div>
       </aside>
       <div className="main-column">
         <header className="app-header"><button className="icon-button mobile-menu-button" aria-label="Open navigation" onClick={() => setMenuOpen(true)}><Menu size={20} /></button><div className="breadcrumb"><button className="icon-button back-button" aria-label="Go back" title="Go back" disabled={!canGoBack} onClick={goBack}><ChevronLeft size={16} /></button><span>Workspace</span><ChevronLeft size={14} /><b>{pageTitles[page]}</b></div><div className="header-actions"><button className="icon-button header-search" aria-label="Search events" onClick={() => { navigate(role === 'Participant' ? 'events' : 'manage-events'); setSearch('') }}><Search size={18} /></button><div className="popover-anchor"><button className="icon-button notification-button" aria-label={`Notifications, ${notifications.filter((item) => !item.read && (item.recipient === 'All' || item.recipient === role)).length} unread`} onClick={() => setNotificationOpen(!notificationOpen)}><Bell size={18} />{notifications.some((item) => !item.read && (item.recipient === 'All' || item.recipient === role)) && <i />}</button>{notificationOpen && <div className="popover notification-popover"><div className="popover-title">Notifications <span>{notifications.filter((item) => !item.read && (item.recipient === 'All' || item.recipient === role)).length} unread</span></div>{notificationError && <p className="notification-error" role="alert">{notificationError}</p>}{notifications.filter((item) => item.recipient === 'All' || item.recipient === role).slice(0, 5).map((item) => <button className={`notification-popover-item ${item.read ? '' : 'notification-popover-unread'}`} key={item.id} onClick={() => void openNotification(item)}><b>{item.title}</b><small>{item.detail} · {item.timestamp}</small></button>)}{notifications.filter((item) => item.recipient === 'All' || item.recipient === role).length === 0 && !notificationError && <p className="notification-empty">No notifications yet.</p>}<button className="notification-view-all" onClick={() => { setNotificationOpen(false); navigate('notifications') }}>View all notifications</button></div>}</div><div className="popover-anchor"><button className="header-profile" onClick={() => setProfileOpen(!profileOpen)}><Avatar name={currentMember.name} imageUrl={authProfile?.photoUrl} /><span>{shortName(role, currentMember)}</span><ChevronDown size={14} /></button>{profileOpen && <div className="popover profile-popover"><div className="popover-title">{role} account</div><button className="signout-option" onClick={() => void signOut()}><LogOut size={14} /> Sign out</button></div>}</div></div></header>
-        <main className="page-content">{liveDataError && <div className="event-data-error" role="alert"><span><b>Live club data could not be refreshed.</b><small>{liveDataError}</small></span></div>}<PageHeading page={page} role={role} onCreate={() => startEventEditor()} onNavigate={navigate} />{renderContent()}</main>
+        <main className="page-content">{liveDataError && <div className="event-data-error" role="alert"><span><b>Live club data could not be refreshed.</b><small>{liveDataError}</small></span></div>}<PageHeading page={page} role={role} onCreate={() => startEventEditor()} onNavigate={navigate} canCreateEvents={role !== 'BOD' || boardPermissions.includes('events.manage')} />{renderContent()}</main>
       </div>
     </>}
     {publicMode && <main className="public-main">{page !== 'home' && <div className="public-back-row"><button className="icon-button back-button" aria-label="Go back" title="Go back" disabled={!canGoBack} onClick={goBack}><ChevronLeft size={16} /></button></div>}{renderContent()}</main>}
@@ -877,7 +1034,7 @@ function App() {
           await clubRepository.createDonation({
             ...donation,
             name: role === 'Participant' ? currentMember.name : donation.name,
-          }, currentMember.id, donationRole)
+          }, currentMember.id, donationRole, role === 'Admin' || role === 'BOD' && boardPermissions.includes('finance.manage'))
           await refreshSnapshot()
           setDonationModal(false)
           notify(role === 'Participant' ? 'Contribution recorded for confirmation' : 'Donation recorded')
@@ -925,6 +1082,12 @@ function App() {
     if (privatePages.has(page) && (!authUser || !role)) {
       return <AuthPage mode="login" busy={authBusy} feedback={authFeedback} onSignIn={signIn} onSignUp={signUp} onNavigate={navigate} />
     }
+    if (role === 'BOD' && !canAccessBodPage(page, boardPermissions)) {
+      return <AccessDenied onNavigate={() => navigate('dashboard')} />
+    }
+    if (page === 'bod-management' && role !== 'Admin') {
+      return <AccessDenied onNavigate={() => navigate('dashboard')} />
+    }
     if (!role) {
       if (page === 'about') return <AboutPage events={events} members={members} registrations={registrations} onNavigate={navigate} />
       if (page === 'events') return <><EventsPage events={filteredEvents} loading={eventsLoading} error={eventsError} mutationError={eventMutationError} onRetry={retryEvents} search={search} setSearch={setSearch} category={category} setCategory={setCategory} statusFilter={statusFilter} setStatusFilter={setStatusFilter} onEvent={openEvent} /><PublicFooter onNavigate={navigate} /></>
@@ -933,7 +1096,23 @@ function App() {
       return <LandingPage events={events} onNavigate={navigate} onEvent={openEvent} />
     }
     const countFor = (id: string) => registrations.filter((item) => item.eventId === id && item.status !== 'Cancelled').length
-    if (page === 'dashboard') return <Dashboard role={role} currentMember={currentMember} events={events} registrations={registrations} donations={donations} attendance={attendance} members={members} activityLog={activityLog} myRegistrations={myRegistrations} onNavigate={navigate} onCreate={() => startEventEditor()} onEvent={openEvent} />
+    if (page === 'dashboard') return <Dashboard
+      role={role}
+      currentMember={currentMember}
+      events={events}
+      registrations={registrations}
+      donations={donations}
+      attendance={attendance}
+      members={members}
+      activityLog={activityLog}
+      notifications={notifications}
+      myRegistrations={myRegistrations}
+      boardMembership={boardMembership}
+      boardPermissions={boardPermissions}
+      onNavigate={navigate}
+      onCreate={() => startEventEditor()}
+      onEvent={openEvent}
+    />
     if (page === 'events') return <EventsPage events={filteredEvents} loading={eventsLoading} error={eventsError} mutationError={eventMutationError} onRetry={retryEvents} search={search} setSearch={setSearch} category={category} setCategory={setCategory} statusFilter={statusFilter} setStatusFilter={setStatusFilter} onEvent={openEvent} />
     if (page === 'event-detail') {
       const registration = myRegistrations.find((item) => item.eventId === selectedEvent?.id)
@@ -946,11 +1125,12 @@ function App() {
         onCancel={registration?.status === 'Confirmed' ? () => void cancelRegistration(registration.id) : undefined}
       />
     }
-    if (page === 'manage-events') return <ManageEvents role={role} events={filteredEvents} loading={eventsLoading} error={eventsError} mutationError={eventMutationError} onRetry={retryEvents} countFor={countFor} search={search} setSearch={setSearch} category={category} setCategory={setCategory} statusFilter={statusFilter} setStatusFilter={setStatusFilter} onEdit={startEventEditor} onCreate={() => startEventEditor()} onEvent={openEvent} onStatus={setEventStatus} onDelete={deleteEvent} />
-    if (page === 'registrations') return <RegistrationsPage events={events} registrations={registrations} query={query} setQuery={setQuery} />
-    if (page === 'attendance') return <AttendancePage role={role} currentMember={currentMember} registrations={registrations} attendance={attendance} events={events} onScan={() => setScannerOpen(true)} />
+    if (page === 'manage-events') return <ManageEvents role={role} canManage={role !== 'BOD' || boardPermissions.includes('events.manage')} events={filteredEvents} loading={eventsLoading} error={eventsError} mutationError={eventMutationError} onRetry={retryEvents} countFor={countFor} search={search} setSearch={setSearch} category={category} setCategory={setCategory} statusFilter={statusFilter} setStatusFilter={setStatusFilter} onEdit={startEventEditor} onCreate={() => startEventEditor()} onEvent={openEvent} onStatus={setEventStatus} onDelete={deleteEvent} />
+    if (page === 'registrations') return <RegistrationsPage canViewFinance={role === 'Admin' || role === 'BOD' && (boardPermissions.includes('finance.view') || boardPermissions.includes('finance.manage'))} events={events} registrations={registrations} query={query} setQuery={setQuery} />
+    if (page === 'attendance') return <AttendancePage role={role} canManage={role !== 'BOD' || boardPermissions.includes('attendance.manage')} currentMember={currentMember} registrations={registrations} attendance={attendance} events={events} onScan={() => setScannerOpen(true)} />
     if (page === 'files') return <FilesPage
       role={role}
+      canManage={role !== 'BOD' || boardPermissions.includes('documents.manage')}
       files={files}
       onUpload={async (file) => {
         try {
@@ -976,9 +1156,10 @@ function App() {
       }}
     />
     if (page === 'donations' && role === 'Participant') return <ParticipantDonationsPage donations={donations} member={currentMember} onContribute={() => setDonationModal(true)} />
-    if (page === 'donations') return <DonationsPage role={role} donations={donations} onAdd={() => setDonationModal(true)} />
+    if (page === 'donations') return <DonationsPage canManage={role === 'Admin' || boardPermissions.includes('finance.manage')} donations={donations} onAdd={() => setDonationModal(true)} />
     if (page === 'users') return <UsersPage members={members} />
-    if (page === 'reports') return <ReportsPage events={events} registrations={registrations} donations={donations} attendance={attendance} />
+    if (page === 'bod-management') return <BodManagementPage members={members} />
+    if (page === 'reports') return <ReportsPage canViewFinance={role === 'Admin' || role === 'BOD' && (boardPermissions.includes('finance.view') || boardPermissions.includes('finance.manage'))} events={events} registrations={registrations} donations={donations} attendance={attendance} />
     if (page === 'leaderboard') return <LeaderboardPage members={members} currentMember={currentMember} />
     if (page === 'notifications') return <NotificationsPage notifications={notifications.filter((item) => item.recipient === 'All' || item.recipient === role)} error={notificationLiveError || notificationError} onRead={markNotificationsRead} />
     if (page === 'activity') return <ActivityLogPage entries={activityLog} />
@@ -997,9 +1178,10 @@ function Avatar({ name, size = false, imageUrl }: { name: string; size?: boolean
 function PublicHeader({ page, onNavigate, onSignIn }: { page: Page; onNavigate: (page: Page) => void; onSignIn: () => void }) {
   return <header className={`public-header ${page === 'home' ? 'public-header-home' : ''}`}><button className="brand" onClick={() => onNavigate('home')}><span className="brand-mark"><GraduationCap size={21} /></span><span className="brand-copy"><strong>BIM<span>club</span></strong><small>KIST COLLEGE OF MANAGEMENT</small></span></button><nav className="public-nav"><button className={page === 'home' ? 'public-active' : ''} onClick={() => onNavigate('home')}>Home</button><button className={page === 'about' ? 'public-active' : ''} onClick={() => onNavigate('about')}>About</button><button className={page === 'events' || page === 'event-detail' ? 'public-active' : ''} onClick={() => onNavigate('events')}>Events</button></nav><button className="button button-dark public-login" onClick={onSignIn}>Member sign in <ArrowRight size={15} /></button></header>
 }
-function PageHeading({ page, role, onCreate, onNavigate }: { page: Page; role: Role; onCreate: () => void; onNavigate: (page: Page) => void }) {
-  const descriptions: Partial<Record<Page, string>> = { dashboard: role === 'Admin' ? 'A clear view of what’s happening across your club.' : role === 'BOD' ? 'Your team’s events, people, and activity at a glance.' : 'Your place to keep up with the BIM Club community.', 'manage-events': 'Plan, publish, and track every club event.', registrations: 'Keep track of everyone joining your events.', attendance: 'Check in members and keep attendance up to date.', files: 'Resources and documents shared by the club.', donations: 'A transparent record of community support.', users: 'The people who make the club what it is.', reports: 'A snapshot of club participation and activity.', leaderboard: 'Celebrating the members who show up.', profile: 'Your account and membership details.' }
-  return <div className="page-heading"><div><div className="eyebrow">{role} workspace <span>/</span> KIST BIM Club</div><h1>{pageTitles[page]}</h1><p>{descriptions[page]}</p></div>{(page === 'manage-events' || page === 'dashboard' && role !== 'Participant') && <button className="button button-primary" onClick={onCreate}><Plus size={16} /> Create event</button>}{page === 'events' && <button className="button button-quiet" onClick={() => onNavigate('dashboard')}><LayoutDashboard size={16} /> Dashboard</button>}</div>
+function PageHeading({ page, role, onCreate, onNavigate, canCreateEvents }: { page: Page; role: Role; onCreate: () => void; onNavigate: (page: Page) => void; canCreateEvents: boolean }) {
+  const descriptions: Partial<Record<Page, string>> = { dashboard: role === 'Admin' ? 'A clear view of what’s happening across your club.' : role === 'BOD' ? 'Your team’s events, people, and activity at a glance.' : 'Your place to keep up with the BIM Club community.', 'manage-events': 'Plan, publish, and track every club event.', registrations: 'Keep track of everyone joining your events.', attendance: 'Check in members and keep attendance up to date.', files: 'Resources and documents shared by the club.', donations: 'A transparent record of community support.', users: 'The people who make the club what it is.', reports: 'A snapshot of club participation and activity.', leaderboard: 'Celebrating the members who show up.', profile: 'Your account and membership details.', 'bod-management': 'Invite board members and manage positions, academic years, and permissions.' }
+  const showCreateEvent = canCreateEvents && (page === 'manage-events' || page === 'dashboard' && role !== 'Participant')
+  return <div className="page-heading"><div><div className="eyebrow">{role} workspace <span>/</span> KIST BIM Club</div><h1>{pageTitles[page]}</h1><p>{descriptions[page]}</p></div>{showCreateEvent && <button className="button button-primary" onClick={onCreate}><Plus size={16} /> Create event</button>}{page === 'events' && <button className="button button-quiet" onClick={() => onNavigate('dashboard')}><LayoutDashboard size={16} /> Dashboard</button>}</div>
 }
 function SocialBrandIcon({ brand }: { brand: 'linkedin' | 'instagram' | 'facebook' }) {
   if (brand === 'linkedin') return <svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M5.2 3.8a2.1 2.1 0 1 0 0 4.2 2.1 2.1 0 0 0 0-4.2ZM3.5 9.5h3.4v11H3.5v-11Zm5.5 0h3.3V11h.1a3.6 3.6 0 0 1 3.2-1.8c3.5 0 4.2 2.3 4.2 5.2v6.1h-3.4v-5.4c0-1.3 0-3-1.8-3s-2.1 1.4-2.1 2.9v5.5H9v-11Z" /></svg>
@@ -1040,7 +1222,10 @@ function PublicFooter({ onNavigate }: { onNavigate: (page: Page) => void }) {
   </footer>
 }
 function LandingPage({ events, onNavigate, onEvent }: { events: ClubEvent[]; onNavigate: (page: Page) => void; onEvent: (id: string) => void }) {
-  const upcoming = events.filter((event) => event.date >= todayDate() && event.status !== 'Cancelled').slice(0, 3)
+  const upcoming = events
+    .filter((event) => event.date >= todayDate() && event.status !== 'Cancelled')
+    .sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime))
+    .slice(0, 3)
   return <div className="landing-page">
     <section className="landing-hero home-hero">
       <div className="home-hero-copy">
@@ -1265,6 +1450,7 @@ function AboutPage({ events, members, registrations, onNavigate }: { events: Clu
   </div>
 }
 function EventsPage({ events, loading, error, mutationError, onRetry, search, setSearch, category, setCategory, statusFilter, setStatusFilter, onEvent }: { events: ClubEvent[]; loading: boolean; error: string; mutationError: string; onRetry: () => void; search: string; setSearch: (value: string) => void; category: string; setCategory: (value: string) => void; statusFilter: string; setStatusFilter: (value: string) => void; onEvent: (id: string) => void }) {
+  const orderedEvents = [...events].sort((a, b) => a.date.localeCompare(b.date) || a.startTime.localeCompare(b.startTime))
   return <div className="events-page">
     <div className="events-content">
       <div className="events-intro">
@@ -1279,7 +1465,7 @@ function EventsPage({ events, loading, error, mutationError, onRetry, search, se
         <span className="result-count">{events.length} events</span>
       </div>
       <EventDataState loading={loading} error={error} mutationError={mutationError} onRetry={onRetry} />
-      {!loading && !error && events.length > 0 && <div className="public-event-grid events-grid-list">{events.map((event, index) => <PublicEventCard key={event.id} event={event} index={index} onClick={() => onEvent(event.id)} />)}</div>}
+      {!loading && !error && events.length > 0 && <div className="public-event-grid events-grid-list">{orderedEvents.map((event, index) => <PublicEventCard key={event.id} event={event} index={index} onClick={() => onEvent(event.id)} />)}</div>}
       {!loading && !error && events.length === 0 && <EmptyState title="No events match those filters" detail="Try changing your search or category, or check back later." />}
     </div>
   </div>
@@ -1325,7 +1511,7 @@ function AuthPage({ mode, busy, feedback, onSignIn, onSignUp, onNavigate }: {
     </div>
   </div>
 }
-function Dashboard({ role, currentMember, events, registrations, donations, attendance, members, activityLog, myRegistrations, onNavigate, onCreate, onEvent }: {
+function Dashboard({ role, currentMember, events, registrations, donations, attendance, members, activityLog, notifications, myRegistrations, boardMembership, boardPermissions, onNavigate, onCreate, onEvent }: {
   role: Role
   currentMember: Member
   events: ClubEvent[]
@@ -1334,7 +1520,10 @@ function Dashboard({ role, currentMember, events, registrations, donations, atte
   attendance: AttendanceRecord[]
   members: Member[]
   activityLog: ActivityLogEntry[]
+  notifications: Notification[]
   myRegistrations: Registration[]
+  boardMembership: BoardMembership | null
+  boardPermissions: BoardPermission[]
   onNavigate: (page: Page) => void
   onCreate: () => void
   onEvent: (id: string) => void
@@ -1376,19 +1565,58 @@ function Dashboard({ role, currentMember, events, registrations, donations, atte
       </section>
     </div>
   }
-  if (role === 'BOD') return <div className="dashboard-page">
-    <WelcomeBanner variant="bod" onCreate={onCreate} upcomingCount={upcoming.length} registrationCount={activeRegistrations.length} />
-    <div className="metric-grid metric-grid-4">
-      <Metric icon={CalendarDays} label="Upcoming events" value={String(upcoming.length)} detail="Scheduled from the live calendar" tone="green" />
-      <Metric icon={Clock} label="Today's events" value={String(events.filter((event) => event.date === todayDate()).length)} detail="On the calendar" tone="blue" />
-      <Metric icon={Users} label="Registrations" value={String(activeRegistrations.length)} detail="Active event registrations" tone="peach" />
-      <Metric icon={CheckCircle2} label="Attendance statistics" value={`${attendanceRate}%`} detail={`${attendance.length} verified check-ins`} tone="yellow" />
+  if (role === 'BOD') {
+    const canViewEvents = boardPermissions.includes('events.view') || boardPermissions.includes('events.manage')
+    const canManageEvents = boardPermissions.includes('events.manage')
+    const canViewRegistrations = boardPermissions.includes('registrations.view') || boardPermissions.includes('registrations.manage')
+    const canViewAttendance = boardPermissions.includes('attendance.view') || boardPermissions.includes('attendance.manage')
+    const canViewFinance = boardPermissions.includes('finance.view') || boardPermissions.includes('finance.manage')
+    const canViewActivity = boardPermissions.includes('activity.view')
+    const canViewNotifications = boardPermissions.includes('notifications.view') || boardPermissions.includes('notifications.manage')
+    const relevantNotifications = notifications
+      .filter((item) => item.recipient === 'All' || item.recipient === 'BOD')
+      .slice(0, 3)
+
+    return <div className="dashboard-page bod-dashboard">
+      <WelcomeBanner
+        variant="bod"
+        memberName={currentMember.name.split(' ')[0]}
+        positionTitle={boardMembership?.positionTitle}
+        academicYear={boardMembership?.academicYear}
+        canCreateEvents={canManageEvents}
+        onCreate={onCreate}
+        upcomingCount={upcoming.length}
+        registrationCount={activeRegistrations.length}
+      />
+      <div className="metric-grid metric-grid-4">
+        {canViewEvents && <Metric icon={CalendarDays} label="Upcoming events" value={String(upcoming.length)} detail="Scheduled from the live calendar" tone="green" />}
+        {canViewEvents && <Metric icon={Clock} label="Today's events" value={String(events.filter((event) => event.date === todayDate()).length)} detail="On the calendar" tone="blue" />}
+        {canViewRegistrations && <Metric icon={Users} label="Registrations" value={String(activeRegistrations.length)} detail="Active event registrations" tone="peach" />}
+        {canViewAttendance && <Metric icon={CheckCircle2} label="Attendance statistics" value={`${attendanceRate}%`} detail={`${attendance.length} verified check-ins`} tone="yellow" />}
+        {canViewFinance && <Metric icon={CircleDollarSign} label="Club funds received" value={formatMoney(raised)} detail="Confirmed donations" tone="green" />}
+        {boardPermissions.includes('members.view') && <Metric icon={Users} label="Club members" value={String(members.length)} detail="Profiles available to your position" tone="blue" />}
+      </div>
+      <div className="content-grid dashboard-lower">
+        {canViewEvents && <section className="panel">
+          <PanelHeading title="Upcoming events" action={canManageEvents ? 'Manage events' : 'View events'} onAction={() => onNavigate(canManageEvents ? 'manage-events' : 'events')} />
+          <div className="compact-event-list">{upcoming.slice(0, 3).map((event) => <CompactEvent key={event.id} event={event} onClick={() => onEvent(event.id)} />)}{upcoming.length === 0 && <EmptyState title="No upcoming events" detail="Published events will appear here." />}</div>
+        </section>}
+        {canViewActivity && <section className="panel activity-panel">
+          <PanelHeading title="Recent activity" action={canViewRegistrations ? 'View registrations' : undefined} onAction={canViewRegistrations ? () => onNavigate('registrations') : undefined} />
+          <div className="timeline">{activityLog.slice(0, 3).map((entry) => <ActivityItem key={entry.id} icon={Activity} title={entry.user} detail={`${entry.action} · ${entry.timestamp}`} tone="blue" />)}{activityLog.length === 0 && <EmptyState title="No recent activity" detail="Club changes will appear here." />}</div>
+          <div className="quick-actions">
+            {canViewRegistrations && <button onClick={() => onNavigate('registrations')}><ClipboardList size={15} /> Registrations</button>}
+            {canViewAttendance && <button onClick={() => onNavigate('attendance')}><QrCode size={15} /> Attendance</button>}
+            {(boardPermissions.includes('documents.manage') || boardPermissions.includes('documents.view')) && <button onClick={() => onNavigate('files')}><Upload size={15} /> Documents</button>}
+          </div>
+        </section>}
+        {canViewNotifications && <section className="panel">
+          <PanelHeading title="Notifications" action="View all" onAction={() => onNavigate('notifications')} />
+          <div className="timeline">{relevantNotifications.map((item) => <ActivityItem key={item.id} icon={Bell} title={item.title} detail={`${item.detail} · ${item.timestamp}`} tone="blue" />)}{relevantNotifications.length === 0 && <EmptyState title="No recent notifications" detail="Board updates will appear here." />}</div>
+        </section>}
+      </div>
     </div>
-    <div className="content-grid dashboard-lower">
-      <section className="panel"><PanelHeading title="Upcoming events" action="Manage events" onAction={() => onNavigate('manage-events')} /><div className="compact-event-list">{upcoming.slice(0, 3).map((event) => <CompactEvent key={event.id} event={event} onClick={() => onEvent(event.id)} />)}{upcoming.length === 0 && <EmptyState title="No upcoming events" detail="Published events will appear here." />}</div></section>
-      <section className="panel"><PanelHeading title="Recent activity" action="View registrations" onAction={() => onNavigate('registrations')} /><div className="timeline">{activityLog.slice(0, 3).map((entry) => <ActivityItem key={entry.id} icon={Activity} title={entry.user} detail={`${entry.action} · ${entry.timestamp}`} tone="blue" />)}{activityLog.length === 0 && <EmptyState title="No recent activity" detail="Club changes will appear here." />}</div><div className="quick-actions"><button onClick={() => onNavigate('registrations')}><ClipboardList size={15} /> Registrations</button><button onClick={() => onNavigate('attendance')}><QrCode size={15} /> Scan QR</button><button onClick={() => onNavigate('files')}><Upload size={15} /> Upload file</button></div></section>
-    </div>
-  </div>
+  }
   return <div className="dashboard-page">
     <WelcomeBanner variant="admin" memberName={currentMember.name.split(' ')[0]} memberCount={members.length} eventCount={events.length} onCreate={onCreate} />
     <div className="metric-grid metric-grid-4">
@@ -1410,13 +1638,16 @@ function Dashboard({ role, currentMember, events, registrations, donations, atte
     </div>
   </div>
 }
-function WelcomeBanner({ variant, memberName, memberCount = 0, eventCount = 0, upcomingCount = 0, registrationCount = 0, onCreate }: {
+function WelcomeBanner({ variant, memberName, memberCount = 0, eventCount = 0, upcomingCount = 0, registrationCount = 0, positionTitle, academicYear, canCreateEvents = true, onCreate }: {
   variant: 'admin' | 'bod'
   memberName?: string
   memberCount?: number
   eventCount?: number
   upcomingCount?: number
   registrationCount?: number
+  positionTitle?: string
+  academicYear?: string
+  canCreateEvents?: boolean
   onCreate: () => void
 }) {
   const [now, setNow] = useState(() => Date.now())
@@ -1427,10 +1658,12 @@ function WelcomeBanner({ variant, memberName, memberCount = 0, eventCount = 0, u
   const hour = Number(new Intl.DateTimeFormat('en-US', { hour: 'numeric', hourCycle: 'h23' }).format(now))
   const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'
   return <div className={`welcome-banner ${variant}-banner`}>
-    <div><span className="eyebrow">{new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).format(now).toUpperCase()}</span>
-      <h2>{variant === 'admin' ? <>{greeting},<br /><em>{memberName}.</em></> : <>Let’s make this<br />week <em>count.</em></>}</h2>
-      <p>{variant === 'admin' ? 'Here is your club at a glance.' : 'Your club activity and upcoming work at a glance.'}</p>
-      <button className="button button-lime" onClick={onCreate}><Plus size={15} /> Create an event</button>
+    <div><span className="eyebrow">{variant === 'admin'
+      ? new Intl.DateTimeFormat('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).format(now).toUpperCase()
+      : `${positionTitle ?? 'BOD member'} · ${academicYear ?? 'Current academic year'}`}</span>
+      <h2>{variant === 'admin' ? <>{greeting},<br /><em>{memberName}.</em></> : <>Welcome back,<br /><em>{memberName}.</em></>}</h2>
+      <p>{variant === 'admin' ? 'Here is your club at a glance.' : `Your ${positionTitle ?? 'BOD'} workspace for academic year ${academicYear ?? 'current'}.`}</p>
+      {(variant === 'admin' || canCreateEvents) && <button className="button button-lime" onClick={onCreate}><Plus size={15} /> Create an event</button>}
     </div>
     {variant === 'admin'
       ? <div className="admin-banner-art"><div className="banner-stat banner-stat-top"><span>MEMBERS</span><b>{memberCount}</b></div><div className="banner-stat banner-stat-bottom"><span>CLUB EVENTS</span><b>{eventCount}</b></div><div className="banner-orbit orbit-one" /><div className="banner-orbit orbit-two" /><span className="banner-sparkle">✳</span></div>
@@ -1527,17 +1760,17 @@ function PanelHeading({ title, action, onAction }: { title: string; action?: str
 function CompactEvent({ event, onClick }: { event: ClubEvent; onClick: () => void }) { const date = new Date(`${event.date}T12:00:00`); return <button className="compact-event" onClick={onClick}><span className="compact-date"><b>{date.getDate()}</b><small>{date.toLocaleDateString('en-US', { month: 'short' }).toUpperCase()}</small></span><span className="compact-event-body"><b>{event.title}</b><small><Clock size={12} /> {event.startTime} <span>·</span> <MapPin size={12} /> {event.location}</small></span><StatusBadge status={event.status} /></button> }
 function ActivityItem({ icon: Icon, title, detail, tone }: { icon: typeof Activity; title: string; detail: string; tone: string }) { return <div className="activity-item"><span className={`activity-icon tone-${tone}`}><Icon size={15} /></span><div><b>{title}</b><small>{detail}</small></div></div> }
 function StatusBadge({ status }: { status: EventStatus | Registration['status'] | Donation['status'] | AttendanceRecord['status'] | `${number}%` }) { return <span className={`status-badge badge-${String(status).toLowerCase().replaceAll(' ', '-')}`}><i />{status}</span> }
-function ManageEvents({ role, events, loading, error, mutationError, onRetry, countFor, search, setSearch, category, setCategory, statusFilter, setStatusFilter, onEdit, onCreate, onEvent, onStatus, onDelete }: { role: Role; events: ClubEvent[]; loading: boolean; error: string; mutationError: string; onRetry: () => void; countFor: (id: string) => number; search: string; setSearch: (value: string) => void; category: string; setCategory: (value: string) => void; statusFilter: string; setStatusFilter: (value: string) => void; onEdit: (event: ClubEvent) => void; onCreate: () => void; onEvent: (id: string) => void; onStatus: (id: string, status: EventStatus) => Promise<void>; onDelete: (event: ClubEvent) => Promise<void> }) {
+function ManageEvents({ role, canManage, events, loading, error, mutationError, onRetry, countFor, search, setSearch, category, setCategory, statusFilter, setStatusFilter, onEdit, onCreate, onEvent, onStatus, onDelete }: { role: Role; canManage: boolean; events: ClubEvent[]; loading: boolean; error: string; mutationError: string; onRetry: () => void; countFor: (id: string) => number; search: string; setSearch: (value: string) => void; category: string; setCategory: (value: string) => void; statusFilter: string; setStatusFilter: (value: string) => void; onEdit: (event: ClubEvent) => void; onCreate: () => void; onEvent: (id: string) => void; onStatus: (id: string, status: EventStatus) => Promise<void>; onDelete: (event: ClubEvent) => Promise<void> }) {
   const confirmDelete = async (event: ClubEvent) => {
     if (role !== 'Admin' || !window.confirm(`Permanently delete "${event.title}"? Its registrations and attendance records will also be removed.`)) return
     await onDelete(event)
   }
   return <div className="section-page">
-    <div className="list-toolbar"><SearchField value={search} onChange={setSearch} placeholder="Search events" /><SelectField value={category} onChange={setCategory} options={['All categories', 'Workshop', 'Design', 'Competition', 'Seminar', 'Community']} icon={<Filter size={15} />} /><SelectField value={statusFilter} onChange={setStatusFilter} options={['All statuses', 'Draft', 'Published', 'Registration Open', 'Registration Closed', 'Completed', 'Cancelled']} /><span className="result-count">{events.length} events</span><button className="button button-primary toolbar-create" onClick={onCreate}><Plus size={15} /> New event</button></div>
+    <div className="list-toolbar"><SearchField value={search} onChange={setSearch} placeholder="Search events" /><SelectField value={category} onChange={setCategory} options={['All categories', 'Workshop', 'Design', 'Competition', 'Seminar', 'Community']} icon={<Filter size={15} />} /><SelectField value={statusFilter} onChange={setStatusFilter} options={['All statuses', 'Draft', 'Published', 'Registration Open', 'Registration Closed', 'Completed', 'Cancelled']} /><span className="result-count">{events.length} events</span>{canManage && <button className="button button-primary toolbar-create" onClick={onCreate}><Plus size={15} /> New event</button>}</div>
     <EventDataState loading={loading} error={error} mutationError={mutationError} onRetry={onRetry} />
     {!loading && !error && <div className="panel event-table-panel">
-      <div className="table-scroll"><table className="data-table"><thead><tr><th>EVENT</th><th>DATE & LOCATION</th><th>REGISTRATIONS</th><th>STATUS</th><th /></tr></thead><tbody>{events.map((event) => { const count = countFor(event.id); return <tr key={event.id}><td><button className="event-table-name" onClick={() => onEvent(event.id)}><img src={event.image} alt="" /><span><b>{event.title}</b><small>{event.category}</small></span></button></td><td><b>{formatDate(event.date, { month: 'short', day: 'numeric', year: 'numeric' })}</b><small className="table-secondary"><MapPin size={12} /> {event.location}</small></td><td><div className="registration-progress"><span>{count} / {event.maxParticipants}</span><i><b style={{ width: `${Math.min(100, count / event.maxParticipants * 100)}%` }} /></i></div></td><td><StatusBadge status={event.status} /></td><td><div className="table-actions"><button className="icon-button" aria-label={`Edit ${event.title}`} onClick={() => onEdit(event)}><Settings2 size={15} /></button><button className="icon-button" aria-label={`Toggle registration for ${event.title}`} onClick={() => void onStatus(event.id, event.status === 'Registration Open' ? 'Registration Closed' : 'Registration Open')}><ArrowUpRight size={15} /></button>{role === 'Admin' && <button className="icon-button file-delete-button" aria-label={`Delete ${event.title}`} title="Delete event" onClick={() => void confirmDelete(event)}><Trash2 size={15} /></button>}</div></td></tr> })}</tbody></table></div>
-      {events.length === 0 && <EmptyState title="No events found" detail="Try another search or create a new event." action="Create event" onAction={onCreate} />}
+      <div className="table-scroll"><table className="data-table"><thead><tr><th>EVENT</th><th>DATE & LOCATION</th><th>REGISTRATIONS</th><th>STATUS</th><th /></tr></thead><tbody>{events.map((event) => { const count = countFor(event.id); return <tr key={event.id}><td><button className="event-table-name" onClick={() => onEvent(event.id)}><img src={event.image} alt="" /><span><b>{event.title}</b><small>{event.category}</small></span></button></td><td><b>{formatDate(event.date, { month: 'short', day: 'numeric', year: 'numeric' })}</b><small className="table-secondary"><MapPin size={12} /> {event.location}</small></td><td><div className="registration-progress"><span>{count} / {event.maxParticipants}</span><i><b style={{ width: `${Math.min(100, count / event.maxParticipants * 100)}%` }} /></i></div></td><td><StatusBadge status={event.status} /></td><td><div className="table-actions">{canManage && <><button className="icon-button" aria-label={`Edit ${event.title}`} onClick={() => onEdit(event)}><Settings2 size={15} /></button><button className="icon-button" aria-label={`Toggle registration for ${event.title}`} onClick={() => void onStatus(event.id, event.status === 'Registration Open' ? 'Registration Closed' : 'Registration Open')}><ArrowUpRight size={15} /></button></>}{role === 'Admin' && <button className="icon-button file-delete-button" aria-label={`Delete ${event.title}`} title="Delete event" onClick={() => void confirmDelete(event)}><Trash2 size={15} /></button>}</div></td></tr> })}</tbody></table></div>
+      {events.length === 0 && <EmptyState title="No events found" detail={canManage ? 'Try another search or create a new event.' : 'Try another search or check back later.'} action={canManage ? 'Create event' : undefined} onAction={canManage ? onCreate : undefined} />}
     </div>}
   </div>
 }
@@ -1551,11 +1784,11 @@ function EventDataState({ loading, error, mutationError, onRetry }: { loading: b
 }
 function SearchField({ value, onChange, placeholder }: { value: string; onChange: (value: string) => void; placeholder: string }) { return <label className="search-field"><Search size={16} /><input value={value} onChange={(event) => onChange(event.target.value)} placeholder={placeholder} /></label> }
 function SelectField({ value, onChange, options, icon }: { value: string; onChange: (value: string) => void; options: string[]; icon?: React.ReactNode }) { return <label className="select-field">{icon}<select value={value} onChange={(event) => onChange(event.target.value)}>{options.map((option) => <option key={option}>{option}</option>)}</select><ChevronDown size={14} /></label> }
-function RegistrationsPage({ events, registrations, query, setQuery }: { events: ClubEvent[]; registrations: Registration[]; query: string; setQuery: (value: string) => void }) {
-  const filtered = registrations.filter((item) => `${item.name} ${item.email} ${events.find((event) => event.id === item.eventId)?.title ?? ''} ${item.paymentMethod ?? ''} ${item.paymentRef ?? ''}`.toLowerCase().includes(query.toLowerCase()))
+function RegistrationsPage({ canViewFinance, events, registrations, query, setQuery }: { canViewFinance: boolean; events: ClubEvent[]; registrations: Registration[]; query: string; setQuery: (value: string) => void }) {
+  const filtered = registrations.filter((item) => `${item.name} ${item.email} ${events.find((event) => event.id === item.eventId)?.title ?? ''} ${canViewFinance ? `${item.paymentMethod ?? ''} ${item.paymentRef ?? ''}` : ''}`.toLowerCase().includes(query.toLowerCase()))
   return <div className="section-page">
     <div className="list-toolbar">
-      <SearchField value={query} onChange={setQuery} placeholder="Search name, email, event, or ref" />
+      <SearchField value={query} onChange={setQuery} placeholder={canViewFinance ? 'Search name, email, event, or payment ref' : 'Search name, email, or event'} />
       <span className="result-count">{filtered.length} registrations</span>
       <button className="button button-quiet" onClick={() => window.print()}><ArrowDownToLine size={15} /> Export</button>
     </div>
@@ -1567,7 +1800,7 @@ function RegistrationsPage({ events, registrations, query, setQuery }: { events:
               <th>MEMBER</th>
               <th>EVENT</th>
               <th>REGISTERED</th>
-              <th>PAYMENT</th>
+              {canViewFinance && <th>PAYMENT</th>}
               <th>STATUS</th>
             </tr>
           </thead>
@@ -1579,7 +1812,7 @@ function RegistrationsPage({ events, registrations, query, setQuery }: { events:
                 <td><MemberCell name={item.name} email={item.email} /></td>
                 <td><b>{event?.title ?? 'Removed event'}</b></td>
                 <td>{formatDate(item.registeredAt, { month: 'short', day: 'numeric' })}</td>
-                <td>
+                {canViewFinance && <td>
                   {hasPayment ? (
                     <div>
                       <b style={{ color: '#16a34a' }}>NPR {item.paidAmount?.toLocaleString()}</b>
@@ -1592,7 +1825,7 @@ function RegistrationsPage({ events, registrations, query, setQuery }: { events:
                   ) : (
                     <span style={{ color: 'var(--text-subtle, #64748b)' }}>Free Event</span>
                   )}
-                </td>
+                </td>}
                 <td><StatusBadge status={item.status} /></td>
               </tr>
             })}
@@ -1640,8 +1873,9 @@ function RegistrationTable({ registrations, events, compact = false }: { registr
 }
 function DonationRow({ donation }: { donation: Donation }) { return <div className="donation-row"><span className="donation-icon"><Heart size={14} /></span><div><b>{donation.name}</b><small>{donation.purpose}</small></div><strong>{formatMoney(donation.amount)}</strong></div> }
 function ParticipantDonationsPage({ donations, member, onContribute }: { donations: Donation[]; member: Member; onContribute: () => void }) { const mine = donations.filter((item) => item.memberId === member.id); const total = mine.filter((item) => item.status === 'Received').reduce((sum, item) => sum + item.amount, 0); return <div className="section-page"><div className="donation-summary"><div><span className="eyebrow">YOUR SUPPORT</span><div className="donation-total">{formatMoney(total)}</div><p>Your contributions help fund workshops and student projects.</p><button className="button button-lime" onClick={onContribute}><Heart size={15} /> Make a contribution</button></div><div className="donation-summary-icon"><Heart size={32} strokeWidth={1.3} /></div></div><div className="panel event-table-panel"><div className="panel-heading panel-heading-padded"><h3>Donation history</h3><span className="result-count">{mine.length} contributions</span></div><div className="table-scroll"><table className="data-table"><thead><tr><th>PURPOSE</th><th>DATE</th><th>AMOUNT</th><th>STATUS</th></tr></thead><tbody>{mine.map((item) => <tr key={item.id}><td>{item.purpose}</td><td>{formatDate(item.date, { month: 'short', day: 'numeric', year: 'numeric' })}</td><td><b>{formatMoney(item.amount)}</b></td><td><StatusBadge status={item.status} /></td></tr>)}</tbody></table></div>{mine.length === 0 && <EmptyState title="No contributions yet" detail="Your contribution history will appear here." />}</div><p className="disclaimer-note"><ShieldCheck size={14} /> Contributions are recorded as pending until confirmed by club staff.</p></div> }
-function AttendancePage({ role, currentMember, registrations, attendance, events, onScan }: {
+function AttendancePage({ role, canManage, currentMember, registrations, attendance, events, onScan }: {
   role: Role
+  canManage: boolean
   currentMember: Member
   registrations: Registration[]
   attendance: AttendanceRecord[]
@@ -1682,7 +1916,7 @@ function AttendancePage({ role, currentMember, registrations, attendance, events
   </div>
 
   return <div className="section-page">
-    <div className="attendance-callout"><div className="scan-mark"><QrCode size={24} /></div><div><b>QR-based attendance verification</b><small>Scan a participant QR and confirm once. Only active event registrations can be checked in.</small></div><button className="button button-primary" onClick={onScan}><ScanLine size={15} /> Open scanner</button></div>
+    <div className="attendance-callout"><div className="scan-mark"><QrCode size={24} /></div><div><b>{canManage ? 'QR-based attendance verification' : 'Attendance records'}</b><small>{canManage ? 'Scan a participant QR and confirm once. Only active event registrations can be checked in.' : 'Attendance and check-in records available to your position.'}</small></div>{canManage && <button className="button button-primary" onClick={onScan}><ScanLine size={15} /> Open scanner</button>}</div>
     <div className="metric-grid metric-grid-3">
       <Metric icon={Users} label="Registered" value={String(registered)} detail="Across active events" tone="blue" />
       <Metric icon={CheckCircle2} label="Checked in" value={String(attended)} detail="Verified attendance records" tone="green" />
@@ -1720,8 +1954,9 @@ function RegistrationQr({ registration }: { registration: Registration }) {
     {image ? <img src={image} alt={`Check-in QR for ${registration.name}`} /> : <span role="status">{error || 'Generating QR code…'}</span>}
   </div>
 }
-function FilesPage({ role, files, onUpload, onPreview, onDownload, onDelete }: {
+function FilesPage({ role, canManage, files, onUpload, onPreview, onDownload, onDelete }: {
   role: Role
+  canManage: boolean
   files: ClubFile[]
   onUpload: (file: File) => Promise<void>
   onPreview: (file: ClubFile) => Promise<Blob>
@@ -1827,7 +2062,7 @@ function FilesPage({ role, files, onUpload, onPreview, onDownload, onDelete }: {
       <SearchField value={query} onChange={setQuery} placeholder="Search files" />
       <SelectField value={category} onChange={setCategory} options={['All categories', 'Notices', 'Event Documents', 'Club Guidelines', 'Reports', 'Other']} icon={<Filter size={15} />} />
       <span className="result-count">{filtered.length} files</span>
-      {role !== 'Participant' && <label className={`button button-primary file-upload-button ${busy === 'upload' ? 'button-disabled' : ''}`}>
+      {canManage && <label className={`button button-primary file-upload-button ${busy === 'upload' ? 'button-disabled' : ''}`}>
         <Upload size={15} /> {busy === 'upload' ? 'Uploading…' : 'Upload file'}
         <input type="file" disabled={busy === 'upload'} onChange={(event) => {
           const selected = event.target.files?.[0]
@@ -1888,25 +2123,232 @@ function FilesPage({ role, files, onUpload, onPreview, onDownload, onDelete }: {
     </div>}
   </div>
 }
-function DonationsPage({ role, donations, onAdd }: { role: Role; donations: Donation[]; onAdd: () => void }) { const total = donations.filter((item) => item.status === 'Received').reduce((sum, item) => sum + item.amount, 0); return <div className="section-page"><div className="donation-summary"><div><span className="eyebrow">COMMUNITY SUPPORT</span><div className="donation-total">{formatMoney(total)}</div><p>Recorded support for BIM Club activities.</p></div><div className="donation-summary-icon"><Heart size={32} strokeWidth={1.3} /></div></div><div className="metric-grid metric-grid-3"><Metric icon={CircleDollarSign} label="Total received" value={formatMoney(total)} detail="Confirmed donations" tone="green" /><Metric icon={Users} label="Contributors" value={String(donations.length)} detail="Live donation records" tone="blue" /><Metric icon={CreditCard} label="Pending" value={formatMoney(donations.filter((item) => item.status === 'Pending').reduce((sum, item) => sum + item.amount, 0))} detail="Awaiting confirmation" tone="yellow" /></div><div className="panel event-table-panel"><div className="panel-heading panel-heading-padded"><h3>Donation ledger</h3>{role === 'Admin' && <button className="button button-quiet button-xs" onClick={onAdd}><Plus size={14} /> Add donation</button>}</div><div className="table-scroll"><table className="data-table"><thead><tr><th>CONTRIBUTOR</th><th>PURPOSE</th><th>DATE</th><th>AMOUNT</th><th>STATUS</th></tr></thead><tbody>{donations.map((item) => <tr key={item.id}><td><div className="member-cell"><span className="donor-avatar"><Heart size={14} /></span><span><b>{item.name}</b><small>BIM Club supporter</small></span></div></td><td>{item.purpose}</td><td>{formatDate(item.date, { month: 'short', day: 'numeric', year: 'numeric' })}</td><td><b>{formatMoney(item.amount)}</b></td><td><StatusBadge status={item.status} /></td></tr>)}</tbody></table></div></div><p className="disclaimer-note"><ShieldCheck size={14} /> Donation records are visible to club administrators and members.</p></div> }
+function DonationsPage({ canManage, donations, onAdd }: { canManage: boolean; donations: Donation[]; onAdd: () => void }) { const total = donations.filter((item) => item.status === 'Received').reduce((sum, item) => sum + item.amount, 0); return <div className="section-page"><div className="donation-summary"><div><span className="eyebrow">COMMUNITY SUPPORT</span><div className="donation-total">{formatMoney(total)}</div><p>Recorded support for BIM Club activities.</p></div><div className="donation-summary-icon"><Heart size={32} strokeWidth={1.3} /></div></div><div className="metric-grid metric-grid-3"><Metric icon={CircleDollarSign} label="Total received" value={formatMoney(total)} detail="Confirmed donations" tone="green" /><Metric icon={Users} label="Contributors" value={String(donations.length)} detail="Live donation records" tone="blue" /><Metric icon={CreditCard} label="Pending" value={formatMoney(donations.filter((item) => item.status === 'Pending').reduce((sum, item) => sum + item.amount, 0))} detail="Awaiting confirmation" tone="yellow" /></div><div className="panel event-table-panel"><div className="panel-heading panel-heading-padded"><h3>Donation ledger</h3>{canManage && <button className="button button-quiet button-xs" onClick={onAdd}><Plus size={14} /> Add donation</button>}</div><div className="table-scroll"><table className="data-table"><thead><tr><th>CONTRIBUTOR</th><th>PURPOSE</th><th>DATE</th><th>AMOUNT</th><th>STATUS</th></tr></thead><tbody>{donations.map((item) => <tr key={item.id}><td><div className="member-cell"><span className="donor-avatar"><Heart size={14} /></span><span><b>{item.name}</b><small>BIM Club supporter</small></span></div></td><td>{item.purpose}</td><td>{formatDate(item.date, { month: 'short', day: 'numeric', year: 'numeric' })}</td><td><b>{formatMoney(item.amount)}</b></td><td><StatusBadge status={item.status} /></td></tr>)}</tbody></table></div></div><p className="disclaimer-note"><ShieldCheck size={14} /> Donation records are visible to authorized finance positions and club administrators.</p></div> }
+function BodManagementPage({ members }: { members: Member[] }) {
+  const [data, setData] = useState<Awaited<ReturnType<typeof boardRepository.loadManagementData>> | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [success, setSuccess] = useState('')
+  const [selectedYear, setSelectedYear] = useState('')
+  const [newAcademicYear, setNewAcademicYear] = useState('')
+  const [inviteName, setInviteName] = useState('')
+  const [inviteEmail, setInviteEmail] = useState('')
+  const [invitePosition, setInvitePosition] = useState('')
+  const [existingProfileId, setExistingProfileId] = useState('')
+  const [existingPosition, setExistingPosition] = useState('')
+  const [positionEdits, setPositionEdits] = useState<Record<string, string>>({})
+
+  const loadData = async () => {
+    setLoading(true)
+    try {
+      return await boardRepository.loadManagementData()
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    let active = true
+    void boardRepository.loadManagementData()
+      .then((result) => {
+        if (active) {
+          setData(result)
+          setSelectedYear((current) => current || result.academicYears.find((year) => year.isCurrent)?.academicYear || result.academicYears[0]?.academicYear || '')
+        }
+      })
+      .catch((loadError: unknown) => {
+        if (active) setError(`BOD management could not be loaded: ${describeError(loadError, 'Unknown database error.')}`)
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  const years = data?.academicYears ?? []
+  const positions = [...new Set([
+    ...(data?.memberships ?? [])
+      .filter((membership) => membership.academicYear !== 'legacy')
+      .slice()
+      .sort((a, b) => a.displayOrder - b.displayOrder)
+      .map((membership) => membership.positionTitle),
+    ...(data?.permissions ?? []).map((permission) => permission.positionTitle),
+  ])]
+  const yearMemberships = (data?.memberships ?? []).filter((membership) => membership.academicYear === selectedYear)
+  const assignableMembers = members.filter((member) => member.role !== 'Admin')
+
+  const perform = async (successMessage: string, action: () => Promise<void>): Promise<boolean> => {
+    setBusy(true)
+    setError('')
+    setSuccess('')
+    try {
+      await action()
+    } catch (actionError) {
+      setError(`Change was not saved: ${describeError(actionError, 'Unknown database error.')}`)
+      setBusy(false)
+      return false
+    }
+    try {
+      setData(await loadData())
+      setSuccess(successMessage)
+      setPositionEdits({})
+    } catch (refreshError) {
+      setError(`Change was saved, but BOD management could not refresh: ${describeError(refreshError, 'Unknown database error.')}`)
+    }
+    setBusy(false)
+    return true
+  }
+
+  const invite = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const occupied = yearMemberships.find((membership) => membership.positionTitle === invitePosition && membership.profileId)
+    if (occupied && !window.confirm(`${occupied.memberName} is already assigned as ${invitePosition}. Reassign this position to the invitee?`)) return
+    void perform('Invitation sent and BOD position assigned.', () => boardRepository.inviteMember({
+      email: inviteEmail,
+      fullName: inviteName,
+      academicYear: selectedYear,
+      positionTitle: invitePosition,
+    })).then((saved) => {
+      if (saved) {
+        setInviteName('')
+        setInviteEmail('')
+      }
+    })
+  }
+
+  const assignExisting = () => {
+    const occupied = yearMemberships.find((membership) => membership.positionTitle === existingPosition && membership.profileId)
+    if (occupied && occupied.profileId !== existingProfileId
+      && !window.confirm(`${occupied.memberName} is already assigned as ${existingPosition}. Reassign this position?`)) return
+    void perform('BOD position assigned.', () => boardRepository.assignMember(existingProfileId, selectedYear, existingPosition))
+  }
+
+  const permissionGroups = [...new Set((data?.permissions ?? []).map((permission) => permission.positionTitle))]
+  const permissionLabel = (permission: BoardPermission) => permission.replace('.', ' · ').replaceAll('_', ' ')
+
+  return <div className="section-page bod-management-page">
+    {error && <div className="event-data-error" role="alert"><span><b>BOD management needs attention.</b><small>{error}</small></span></div>}
+    {success && <div className="auth-feedback auth-feedback-success" role="status">{success}</div>}
+    {loading && !data && <div className="auth-loading" role="status">Loading BOD management…</div>}
+    {data && <>
+      <section className="panel bod-admin-panel">
+        <div className="panel-heading panel-heading-padded"><h3>Committee academic years</h3><span className="result-count">{years.length} years</span></div>
+        <div className="bod-years">
+          {years.map((year) => <div className="bod-year-row" key={year.academicYear}>
+            <div><b>{year.academicYear === 'legacy' ? 'Legacy memberships' : `Academic year ${year.academicYear}`}</b><small>{year.isCurrent ? 'Current committee year' : 'Historical or upcoming year'}</small></div>
+            {year.academicYear !== 'legacy' && !year.isCurrent && <button className="button button-quiet button-xs" disabled={busy} onClick={() => void perform(`${year.academicYear} is now the current academic year.`, () => boardRepository.setCurrentAcademicYear(year.academicYear))}>Set current</button>}
+            {year.isCurrent && <span className="bod-current-label">Current</span>}
+          </div>)}
+          <form className="bod-year-form" onSubmit={(event) => {
+            event.preventDefault()
+            if (!/^\d{4}-\d{2}$/.test(newAcademicYear)) {
+              setError('Enter an academic year in YYYY-YY format, such as 2084-85.')
+              return
+            }
+            void perform('Academic year created.', () => boardRepository.addAcademicYear(newAcademicYear))
+              .then((saved) => { if (saved) setNewAcademicYear('') })
+          }}>
+            <label className="form-label">Add academic year<input required maxLength={7} pattern="[0-9]{4}-[0-9]{2}" placeholder="2084-85" value={newAcademicYear} onChange={(event) => setNewAcademicYear(event.target.value)} /></label>
+            <button className="button button-primary" type="submit" disabled={busy}><Plus size={15} /> Add year</button>
+          </form>
+        </div>
+      </section>
+
+      <div className="bod-management-grid">
+        <section className="panel bod-admin-panel">
+          <div className="panel-heading panel-heading-padded"><h3>Invite a BOD member</h3></div>
+          <form className="bod-admin-form" onSubmit={invite}>
+            <label className="form-label">Full name<input required maxLength={120} value={inviteName} onChange={(event) => setInviteName(event.target.value)} /></label>
+            <label className="form-label">Email address<input required type="email" maxLength={320} value={inviteEmail} onChange={(event) => setInviteEmail(event.target.value)} /></label>
+            <label className="form-label">Academic year<select required value={selectedYear} onChange={(event) => setSelectedYear(event.target.value)}>{years.filter((year) => year.academicYear !== 'legacy').map((year) => <option key={year.academicYear} value={year.academicYear}>{year.academicYear}{year.isCurrent ? ' · Current' : ''}</option>)}</select></label>
+            <label className="form-label">Position<select required value={invitePosition} onChange={(event) => setInvitePosition(event.target.value)}><option value="">Select a position</option>{positions.map((position) => <option key={position}>{position}</option>)}</select></label>
+            <button className="button button-primary" type="submit" disabled={busy || !selectedYear || !invitePosition}>{busy ? 'Sending invitation…' : 'Invite and assign'} <ArrowRight size={15} /></button>
+            <p className="bod-admin-note">The invitee receives an email link. New public registrations remain participants.</p>
+          </form>
+        </section>
+
+        <section className="panel bod-admin-panel">
+          <div className="panel-heading panel-heading-padded"><h3>Assign an existing member</h3></div>
+          <div className="bod-admin-form">
+            <label className="form-label">Member<select value={existingProfileId} onChange={(event) => setExistingProfileId(event.target.value)}><option value="">Select a member</option>{assignableMembers.map((member) => <option key={member.id} value={member.id}>{member.name} · {member.email}</option>)}</select></label>
+            <label className="form-label">Academic year<select value={selectedYear} onChange={(event) => setSelectedYear(event.target.value)}>{years.filter((year) => year.academicYear !== 'legacy').map((year) => <option key={year.academicYear} value={year.academicYear}>{year.academicYear}{year.isCurrent ? ' · Current' : ''}</option>)}</select></label>
+            <label className="form-label">Position<select value={existingPosition} onChange={(event) => setExistingPosition(event.target.value)}><option value="">Select a position</option>{positions.map((position) => <option key={position}>{position}</option>)}</select></label>
+            <button className="button button-quiet" disabled={busy || !existingProfileId || !existingPosition || !selectedYear} onClick={assignExisting}>Assign position</button>
+          </div>
+        </section>
+      </div>
+
+      <section className="panel bod-admin-panel">
+        <div className="panel-heading panel-heading-padded"><h3>Committee members · {selectedYear}</h3><span className="result-count">{yearMemberships.length} positions</span></div>
+        <div className="table-scroll"><table className="data-table bod-members-table">
+          <thead><tr><th>MEMBER</th><th>POSITION</th><th>ACADEMIC YEAR</th><th>STATUS</th><th>ACTIONS</th></tr></thead>
+          <tbody>{yearMemberships.map((membership) => <tr key={membership.id}>
+            <td><MemberCell name={membership.memberName} email={membership.email || (membership.profileId ? 'No email on profile' : 'Awaiting account invitation')} /></td>
+            <td>{membership.profileId
+              ? <select aria-label={`Change position for ${membership.memberName}`} value={positionEdits[membership.id] ?? membership.positionTitle} onChange={(event) => setPositionEdits((current) => ({ ...current, [membership.id]: event.target.value }))}>{positions.map((position) => <option key={position}>{position}</option>)}</select>
+              : membership.positionTitle}</td>
+            <td>{membership.academicYear}</td>
+            <td><span className={`bod-membership-status ${membership.isActive && membership.profileId ? 'bod-status-active' : 'bod-status-inactive'}`}>{membership.isActive && membership.profileId ? 'Active' : membership.profileId ? 'Inactive' : 'Unlinked'}</span></td>
+            <td><div className="table-actions">
+              {membership.profileId && (positionEdits[membership.id] ?? membership.positionTitle) !== membership.positionTitle && <button className="button button-quiet button-xs" disabled={busy} onClick={() => {
+                if (!membership.profileId) return
+                const targetProfileId = membership.profileId
+                const targetPosition = positionEdits[membership.id]
+                const occupied = yearMemberships.find((item) => item.positionTitle === targetPosition && item.profileId && item.id !== membership.id)
+                if (occupied && !window.confirm(`${occupied.memberName} is already assigned as ${targetPosition}. Reassign this position?`)) return
+                void perform('BOD position changed.', () => boardRepository.assignMember(targetProfileId, membership.academicYear, targetPosition))
+              }}>Save position</button>}
+              {membership.profileId && <button className="button button-quiet button-xs" disabled={busy} onClick={() => void perform(
+                membership.isActive ? 'BOD membership deactivated.' : 'BOD membership activated.',
+                () => boardRepository.setMembershipActive(membership.id, !membership.isActive),
+              )}>{membership.isActive ? 'Deactivate' : 'Activate'}</button>}
+            </div></td>
+          </tr>)}</tbody>
+        </table></div>
+        {yearMemberships.length === 0 && <EmptyState title="No positions for this year" detail="Inviting or assigning a member will create the selected position record." />}
+      </section>
+
+      <section className="panel bod-admin-panel bod-permissions-panel">
+        <div className="panel-heading panel-heading-padded"><h3>Position permissions</h3><span className="result-count">Changes take effect immediately</span></div>
+        <div className="bod-permission-groups">
+          {permissionGroups.map((position) => <details className="bod-permission-group" key={position}>
+            <summary><b>{position}</b><span>{data.permissions.filter((item) => item.positionTitle === position && item.isAllowed).length} permissions enabled</span><ChevronDown size={15} /></summary>
+            <div className="bod-permission-list">{data.permissions.filter((item) => item.positionTitle === position).map((permission) => <label className="bod-permission-toggle" key={permission.permissionKey}>
+              <span><b>{permissionLabel(permission.permissionKey)}</b><small>{permission.permissionKey}</small></span>
+              <input type="checkbox" checked={permission.isAllowed} disabled={busy} onChange={(event) => void perform(
+                `${position} permissions updated.`,
+                () => boardRepository.setPermission(position, permission.permissionKey, event.target.checked),
+              )} />
+            </label>)}</div>
+          </details>)}
+        </div>
+      </section>
+    </>}
+  </div>
+}
+
 function UsersPage({ members }: { members: Member[] }) { const [searchValue, setSearchValue] = useState(''); const filtered = members.filter((item) => `${item.name} ${item.email} ${item.role}`.toLowerCase().includes(searchValue.toLowerCase())); return <div className="section-page"><div className="list-toolbar"><SearchField value={searchValue} onChange={setSearchValue} placeholder="Search members" /><span className="result-count">{filtered.length} members</span></div><div className="panel event-table-panel"><div className="table-scroll"><table className="data-table"><thead><tr><th>MEMBER</th><th>ROLE</th><th>JOINED</th><th>CLUB POINTS</th><th>STATUS</th></tr></thead><tbody>{filtered.map((item) => <tr key={item.id}><td><MemberCell name={item.name} email={item.email} /></td><td><span className={`role-tag role-${item.role.toLowerCase()}`}>{item.role}</span></td><td>{formatDate(item.joined, { month: 'short', day: 'numeric', year: 'numeric' })}</td><td><b>{item.points.toLocaleString()}</b> pts</td><td><StatusBadge status="Confirmed" /></td></tr>)}</tbody></table></div>{filtered.length === 0 && <EmptyState title="No members yet" detail="New members appear automatically after signup." />}</div></div> }
-function ReportsPage({ events, registrations, donations, attendance }: {
+function ReportsPage({ canViewFinance, events, registrations, donations, attendance }: {
+  canViewFinance: boolean
   events: ClubEvent[]
   registrations: Registration[]
   donations: Donation[]
   attendance: AttendanceRecord[]
 }) {
-  const donationsRaised = donations.filter((item) => item.status === 'Received').reduce((sum, item) => sum + item.amount, 0)
-  const eventRevenue = registrations.filter((item) => item.paidAmount != null && item.status !== 'Cancelled').reduce((sum, item) => sum + (item.paidAmount ?? 0), 0)
+  const donationsRaised = canViewFinance ? donations.filter((item) => item.status === 'Received').reduce((sum, item) => sum + item.amount, 0) : 0
+  const eventRevenue = canViewFinance ? registrations.filter((item) => item.paidAmount != null && item.status !== 'Cancelled').reduce((sum, item) => sum + (item.paidAmount ?? 0), 0) : 0
   const totalFunds = donationsRaised + eventRevenue
   const categories = [...new Set(events.map((event) => event.category))]
   return <div className="section-page">
     <div className="report-topline"><span>Live club records</span><button className="button button-quiet" onClick={() => window.print()}><ArrowDownToLine size={15} /> Export report</button></div>
     <div className="metric-grid metric-grid-4">
       <Metric icon={CalendarDays} label="Events hosted" value={String(events.length)} detail="In the live club calendar" tone="green" />
-      <Metric icon={Users} label="Registrations" value={String(registrations.length)} detail={`${registrations.filter((r) => r.paidAmount != null).length} paid via eSewa`} tone="blue" />
+      <Metric icon={Users} label="Registrations" value={String(registrations.length)} detail={canViewFinance ? `${registrations.filter((r) => r.paidAmount != null).length} paid via eSewa` : 'Current event registrations'} tone="blue" />
       <Metric icon={CheckCircle2} label="Total attendance" value={String(attendance.length)} detail="Verified check-ins" tone="peach" />
-      <Metric icon={CircleDollarSign} label="Total funds raised" value={formatMoney(totalFunds)} detail={`${formatMoney(eventRevenue)} tickets · ${formatMoney(donationsRaised)} donations`} tone="yellow" />
+      {canViewFinance && <Metric icon={CircleDollarSign} label="Total funds raised" value={formatMoney(totalFunds)} detail={`${formatMoney(eventRevenue)} tickets · ${formatMoney(donationsRaised)} donations`} tone="yellow" />}
     </div>
     <div className="content-grid report-charts">
       <section className="panel chart-panel"><PanelHeading title="Monthly attendance" /><div className="chart-wrap"><AttendanceChart attendance={attendance} /></div></section>
@@ -1921,6 +2363,11 @@ function LeaderboardPage({ members, currentMember }: { members: Member[]; curren
 function ProfilePage({ member, role, photoUrl, photoBusy, photoError, onPhotoUpload, busy, onSignOut }: { member: Member; role: Role; photoUrl: string | null; photoBusy: boolean; photoError: string; onPhotoUpload: (file: File) => Promise<void>; busy: boolean; onSignOut: () => Promise<void> }) { return <div className="section-page profile-page"><div className="profile-cover"><div className="profile-avatar-wrap"><Avatar name={displayName(role, member)} size imageUrl={photoUrl} /><label className="profile-photo-trigger" aria-label="Upload profile photo" title="Upload profile photo"><Plus size={15} /><input type="file" accept="image/jpeg,image/png,image/webp" disabled={photoBusy} onChange={(event) => { const selected = event.target.files?.[0]; if (selected) void onPhotoUpload(selected); event.currentTarget.value = '' }} /></label></div><span className="profile-member-since">MEMBER SINCE {formatDate(member.joined, { month: 'long', year: 'numeric' }).toUpperCase()}</span></div>{photoError && <div className="event-data-error profile-photo-error" role="alert"><span><b>Photo was not updated</b><small>{photoError}</small></span></div>}<div className="profile-details"><div className="profile-name-row"><div><h2>{displayName(role, member)}</h2><span className="role-tag role-participant">{role} · KIST College</span></div><button className="button button-quiet" disabled={busy} onClick={() => void onSignOut()}>{busy ? 'Signing out…' : 'Sign out'} <LogOut size={15} /></button></div><div className="profile-info-grid"><div><span>EMAIL</span><b>{member.email || 'No email on your account'}</b></div><div><span>MEMBERSHIP</span><b>BIM Club</b></div><div><span>CLUB POINTS</span><b>{member.points.toLocaleString()} points</b></div><div><span>ROLE</span><b>{role} account</b></div></div></div></div> }
 function EventEditor({ event, form, setForm, saving, error, onClose, onSave }: { event: ClubEvent | null; form: EventForm; setForm: (form: EventForm) => void; saving: boolean; error: string; onClose: () => void; onSave: (form: EventForm) => Promise<void> }) {
   const update = (key: keyof EventForm, value: string | number | boolean) => setForm({ ...form, [key]: value })
+  const updateEventDate = (date: string) => setForm({
+    ...form,
+    date,
+    registrationDeadline: date && form.registrationDeadline > date ? date : form.registrationDeadline,
+  })
   const updatePaid = (isPaid: boolean) => setForm({ ...form, isPaid, price: isPaid ? form.price : undefined })
   return <div className="modal-backdrop" role="presentation" onMouseDown={(click) => { if (click.target === click.currentTarget && !saving) onClose() }}>
     <div className="modal event-editor-modal" role="dialog" aria-modal="true" aria-labelledby="event-modal-title">
@@ -1929,7 +2376,7 @@ function EventEditor({ event, form, setForm, saving, error, onClose, onSave }: {
         {error && <div className="auth-feedback auth-feedback-error" role="alert">Event was not saved: {error}</div>}
         <label className="form-label">Event title<input value={form.title} onChange={(e) => update('title', e.target.value)} placeholder="e.g. Product Design Sprint" /></label>
         <label className="form-label">Description<textarea rows={3} value={form.description} onChange={(e) => update('description', e.target.value)} placeholder="What will participants learn or do?" /></label>
-        <div className="form-grid-two"><label className="form-label">Date<input type="date" value={form.date} onChange={(e) => update('date', e.target.value)} /></label><label className="form-label">Registration deadline<input type="date" value={form.registrationDeadline} onChange={(e) => update('registrationDeadline', e.target.value)} /></label></div>
+        <div className="form-grid-two"><label className="form-label">Date<input type="date" value={form.date} onChange={(e) => updateEventDate(e.target.value)} /></label><label className="form-label">Registration deadline<input type="date" max={form.date || undefined} value={form.registrationDeadline} onChange={(e) => update('registrationDeadline', e.target.value)} /></label></div>
         <div className="form-grid-two"><label className="form-label">Start time<input type="time" value={form.startTime} onChange={(e) => update('startTime', e.target.value)} /></label><label className="form-label">End time<input type="time" value={form.endTime} onChange={(e) => update('endTime', e.target.value)} /></label></div>
         <label className="form-label">Location<input value={form.location} onChange={(e) => update('location', e.target.value)} placeholder="Venue or room" /></label>
         <div className="form-grid-two"><label className="form-label">Category<select value={form.category} onChange={(e) => update('category', e.target.value)}><option>Workshop</option><option>Design</option><option>Competition</option><option>Seminar</option><option>Community</option></select></label><label className="form-label">Maximum participants<input type="number" min="1" value={form.maxParticipants} onChange={(e) => update('maxParticipants', Number(e.target.value))} /></label></div>
@@ -2007,6 +2454,7 @@ function DonationEditor({ onClose, onSave, role, memberName }: {
     </div>
   </div>
 }
+function AccessDenied({ onNavigate }: { onNavigate: () => void }) { return <div className="empty-state access-denied"><span><Shield size={20} /></span><b>This module is not available to your account</b><p>Your current BOD position does not have permission to access this area.</p><button className="button button-quiet" onClick={onNavigate}>Return to dashboard</button></div> }
 function EmptyState({ title, detail, action, onAction }: { title: string; detail: string; action?: string; onAction?: () => void }) { return <div className="empty-state"><span><CalendarDays size={20} /></span><b>{title}</b><p>{detail}</p>{action && onAction && <button className="text-link" onClick={onAction}>{action} <ArrowRight size={14} /></button>}</div> }
 
 export default App

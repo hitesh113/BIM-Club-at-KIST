@@ -8,7 +8,7 @@ export interface ClubRepository {
   uploadClubFile(file: File, uploaderId: string): Promise<ClubFile>
   downloadClubFile(file: ClubFile): Promise<Blob>
   deleteClubFile(file: ClubFile, role: Role): Promise<void>
-  createDonation(donation: Omit<Donation, 'id' | 'date' | 'status'>, memberId: string, role: Role): Promise<Donation>
+  createDonation(donation: Omit<Donation, 'id' | 'date' | 'status'>, memberId: string, role: Role, canManageFinance?: boolean): Promise<Donation>
   recordDemoDonationPayment(amount: number, paymentRef: string): Promise<Donation>
   loadNotifications(memberId: string, role: Role): Promise<Notification[]>
   createNotification(notification: Omit<Notification, 'id' | 'timestamp' | 'read'>, createdBy: string): Promise<Notification>
@@ -339,21 +339,21 @@ export const supabaseClubRepository: ClubRepository = {
       throw new Error(`The stored file was removed, but its file record could not be deleted: ${metadataError.message}`)
     }
   },
-  async createDonation(donation, memberId, role) {
+  async createDonation(donation, memberId, role, canManageFinance = role === 'Admin') {
     if (!supabase || !hasSupabaseConfig) {
       throw new Error('Supabase is not configured. Donations cannot be recorded.')
     }
 
-    const isAdmin = role === 'Admin'
+    const canRecordDonation = role === 'Admin' || role === 'BOD' && canManageFinance
     const { data, error } = await supabase
       .from('donations')
       .insert({
-        donor_profile_id: isAdmin ? null : memberId,
+        donor_profile_id: canRecordDonation ? null : memberId,
         contributor_name: donation.name,
         purpose: donation.purpose,
         amount: donation.amount,
-        status: isAdmin ? 'received' : 'pending',
-        recorded_by: isAdmin ? memberId : null,
+        status: canRecordDonation ? 'received' : 'pending',
+        recorded_by: canRecordDonation ? memberId : null,
       })
       .select('id, donor_profile_id, contributor_name, purpose, amount, donated_at, status')
       .single()
@@ -568,7 +568,7 @@ export const supabaseClubRepository: ClubRepository = {
     const [eventsResult, profilesResult, registrationsResult, attendanceResult, filesResult, donationsResult, notificationsResult, notificationReadsResult, activityLogsResult, pointsResult] = await Promise.all([
       supabase.from('events').select('*').order('event_date', { ascending: false }),
       supabase.from('profiles').select('*'),
-      supabase.from('event_registrations').select('*'),
+      supabase.rpc('get_event_registrations'),
       supabase.from('attendance').select('*'),
       supabase.from('files').select('*'),
       supabase.from('donations').select('*'),

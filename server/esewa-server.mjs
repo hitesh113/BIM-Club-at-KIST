@@ -46,7 +46,11 @@ const createSignature = ({ totalAmount, transactionUuid, productCode, secret }) 
 
 
 const getAuthenticatedUser = async (request) => {
-  if (!supabaseAdmin) throw new Error('SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required for paid event registration.')
+  if (!supabaseAdmin) {
+    const error = new Error('SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required for server-side account management.')
+    error.status = 503
+    throw error
+  }
   const authorization = request.get('authorization') ?? ''
   const token = authorization.startsWith('Bearer ') ? authorization.slice(7) : ''
   if (!token) {
@@ -62,6 +66,35 @@ const getAuthenticatedUser = async (request) => {
   }
   return data.user
 }
+
+const getAuthenticatedAdmin = async (request) => {
+  const user = await getAuthenticatedUser(request)
+  const { data: profile, error } = await supabaseAdmin
+    .from('profiles')
+    .select('role')
+    .eq('id', user.id)
+    .single()
+
+  if (error) throw error
+  if (profile.role !== 'admin') {
+    const authorizationError = new Error('Only administrators can invite BOD members.')
+    authorizationError.status = 403
+    throw authorizationError
+  }
+  return user
+}
+
+const bodPositions = new Set([
+  'President',
+  'Vice President',
+  'Secretary',
+  'Treasurer',
+  'Technical Coordinator',
+  'Event Coordinator',
+  'PR & Marketing Coordinator',
+  'Training Coordinator',
+  'Research & Development Coordinator',
+])
 
 const parseEsewaCallback = (encodedData) => {
   if (typeof encodedData !== 'string' || encodedData.length > 16_384) {
@@ -166,6 +199,82 @@ app.get('/api/esewa/health', (_request, response) => {
     merchantConfigured: Boolean(merchantCode && merchantSecret),
     port,
   })
+})
+
+app.post('/api/admin/bod/invite', async (request, response) => {
+  try {
+    if (!supabaseAdmin) {
+      const error = new Error('SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required for BOD invitations.')
+      error.status = 503
+      throw error
+    }
+
+    await getAuthenticatedAdmin(request)
+    const payload = request.body
+    const email = typeof payload?.email === 'string' ? payload.email.trim().toLowerCase() : ''
+    const fullName = typeof payload?.fullName === 'string' ? payload.fullName.trim() : ''
+    const academicYear = typeof payload?.academicYear === 'string' ? payload.academicYear.trim() : ''
+    const positionTitle = typeof payload?.positionTitle === 'string' ? payload.positionTitle.trim() : ''
+
+    if (
+      !email
+      || email.length > 320
+      || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+      || !fullName
+      || fullName.length > 120
+      || !academicYear
+      || academicYear.length > 16
+      || !bodPositions.has(positionTitle)
+    ) {
+      response.status(400).json({ message: 'Enter a valid name, email, academic year, and BOD position.' })
+      return
+    }
+
+    const { data: year, error: yearError } = await supabaseAdmin
+      .from('board_academic_years')
+      .select('academic_year')
+      .eq('academic_year', academicYear)
+      .maybeSingle()
+    if (yearError) throw yearError
+    if (!year) {
+      response.status(400).json({ message: 'Create this academic year in BOD Management before inviting a member.' })
+      return
+    }
+
+    const { data: invitation, error: invitationError } = await supabaseAdmin.auth.admin.inviteUserByEmail(email, {
+      data: { full_name: fullName },
+      redirectTo: `${appBaseUrl}/`,
+    })
+    if (invitationError) throw invitationError
+    if (!invitation.user) throw new Error('Supabase did not return the invited account.')
+
+    const { data: membershipId, error: assignmentError } = await supabaseAdmin.rpc('admin_assign_board_member', {
+      target_profile_id: invitation.user.id,
+      target_academic_year: academicYear,
+      target_position_title: positionTitle,
+    })
+    if (assignmentError) {
+      const { error: cleanupError } = await supabaseAdmin.auth.admin.deleteUser(invitation.user.id)
+      if (cleanupError) {
+        throw new Error(`The invitation was sent, but the BOD assignment failed: ${assignmentError.message}. Account cleanup also failed: ${cleanupError.message}`)
+      }
+      throw new Error(`The BOD assignment failed and the invited account was removed: ${assignmentError.message}`)
+    }
+
+    response.status(201).json({
+      id: invitation.user.id,
+      email,
+      fullName,
+      academicYear,
+      positionTitle,
+      membershipId,
+    })
+  } catch (error) {
+    console.error('BOD invitation error:', error)
+    response.status(error?.status ?? 500).json({
+      message: error instanceof Error ? error.message : 'Unable to invite this BOD member.',
+    })
+  }
 })
 
 app.post('/api/esewa/create-payment', (request, response) => {
