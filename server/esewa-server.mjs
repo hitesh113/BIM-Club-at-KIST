@@ -271,8 +271,11 @@ app.post('/api/admin/bod/invite', async (request, response) => {
     })
   } catch (error) {
     console.error('BOD invitation error:', error)
-    response.status(error?.status ?? 500).json({
-      message: error instanceof Error ? error.message : 'Unable to invite this BOD member.',
+    const emailRateLimited = error?.code === 'over_email_send_rate_limit'
+    response.status(emailRateLimited ? 429 : error?.status ?? 500).json({
+      message: emailRateLimited
+        ? 'Supabase Auth has rate-limited invitation emails. Configure custom SMTP in Supabase Auth settings or wait for the limit to reset. No BOD position was assigned.'
+        : error instanceof Error ? error.message : 'Unable to invite this BOD member.',
     })
   }
 })

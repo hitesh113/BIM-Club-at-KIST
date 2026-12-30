@@ -6,10 +6,10 @@ A responsive React + TypeScript application for the BIM Club at KIST College of 
 
 ```sh
 npm install
-npm run dev:all
+npm run dev
 ```
 
-The `dev:all` script starts both Vite and the local eSewa backend. If the command is not found, install the project dependencies with `npm install`, then run `npm run dev:all` again. Open the Vite URL printed in the terminal. Use `npm run build` to create a production build and `npm run lint` to run Oxlint.
+The `dev` script starts both Vite and the local API backend used by eSewa payments and BOD invitations. `npm run dev:all` remains available as an alias. If the command is not found, install the project dependencies with `npm install`, then run `npm run dev` again. Open the Vite URL printed in the terminal. Use `npm run build` to create a production build and `npm run lint` to run Oxlint.
 
 ## Supabase configuration
 
@@ -50,7 +50,7 @@ SUPABASE_SERVICE_ROLE_KEY=replace-with-server-only-service-role-key
 
 The eSewa server also reads `VITE_ESEWA_MERCHANT_CODE` and `VITE_ESEWA_PRODUCT_CODE` from the local environment unless `ESEWA_MERCHANT_CODE` or `ESEWA_PRODUCT_CODE` is set explicitly. Keep `SUPABASE_SERVICE_ROLE_KEY` and the eSewa secret only in the server environment; never expose them through a `VITE_` variable or commit populated values. Set `APP_BASE_URL` to the frontend's deployed HTTPS origin in production, and restart the backend after changing its environment. Paid-event success callbacks return to the root URL without query parameters because eSewa appends its signed `data` parameter; the backend identifies the event from the verified transaction. The callback signature is checked against eSewa's returned `signed_field_names` in the exact listed order.
 
-Run the full local stack with `npm run dev:all` so the frontend and the `/api/esewa/*` routes are available together. Configure eSewa sandbox/live merchant credentials and apply `supabase/migrations/007_paid_event_registration.sql` after migrations `001` through `006` before creating or editing events. This migration adds the `is_paid` and `price` fields that the event editor saves, in addition to paid-registration support. For event payments, the backend constructs the success callback from `APP_BASE_URL`; the `VITE_ESEWA_SUCCESS_URL` and `VITE_ESEWA_FAILURE_URL` values do not override the paid-event callback.
+Run the full local stack with `npm run dev` so the frontend and API routes are available together. Configure eSewa sandbox/live merchant credentials and apply `supabase/migrations/007_paid_event_registration.sql` after migrations `001` through `006` before creating or editing events. This migration adds the `is_paid` and `price` fields that the event editor saves, in addition to paid-registration support. For event payments, the backend constructs the success callback from `APP_BASE_URL`; the `VITE_ESEWA_SUCCESS_URL` and `VITE_ESEWA_FAILURE_URL` values do not override the paid-event callback.
 
 ## Authentication
 
@@ -66,7 +66,7 @@ Enable the Email provider in Supabase Auth. The Supabase client persists and res
 
 Workspace roles come from `public.profiles.role`; there is no client-side role selector. Signup always creates participant access and the Auth trigger adds the new profile to the members list. Events, registrations, attendance, donations, files, notifications, activity, and member data are loaded from Supabase. The app subscribes to Supabase Realtime changes and refreshes the affected workspace data. Profile photos use the private `member-profile-photos` Storage bucket and each member can access only their own photo.
 
-The Admin workspace includes BOD Management for server-side email invitations, linking existing profiles, activating memberships, changing positions, managing academic years, and editing position permissions. Invitations use the existing Express API and require `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` in the server environment; the service-role key must never use a `VITE_` prefix. The initial BOD migration creates the nine official 2083-84 positions as inactive, unlinked slots. An administrator must invite or link each account before it can access the BOD workspace.
+The Admin workspace includes BOD Management for server-side email invitations, linking existing profiles, activating memberships, changing positions, managing academic years, and editing position permissions. Invitations use the existing Express API and require `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` in the server environment; the service-role key must never use a `VITE_` prefix. Supabase's default SMTP has a low email-send limit, so configure custom SMTP in Supabase Auth settings before sending invitations to multiple members. If an invitation is rate-limited, no BOD position is assigned; retry after the limit resets or after configuring SMTP. The initial BOD migration creates the nine official 2083-84 positions as inactive, unlinked slots. An administrator must invite or link each account before it can access the BOD workspace.
 
 ## Current modules
 

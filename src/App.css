@@ -473,6 +473,7 @@ button:disabled{cursor:not-allowed}
 :root{--ink:#173a52;--muted:#637b8a;--line:#dce9ee;--canvas:#f5fafb;--paper:#fff;--forest:var(--bim-navy);--forest-deep:#0d2d46;--green:var(--bim-blue);--lime:var(--bim-gold)}
 .app-shell,.landing-page{background:#f5fafb}
 .public-header{border-color:#e2edf0;background:#fcfeff}
+.public-header-back{border-bottom:0}
 .public-header-home .brand-mark,.brand-mark,.landing-page .footer-club .footer-brand .brand-mark{background:var(--bim-blue)}
 .button-primary,.public-login{background:var(--bim-blue)}
 .button-primary:hover,.public-login:hover{background:#0f6d9a}

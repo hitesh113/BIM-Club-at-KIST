@@ -123,14 +123,22 @@ export const boardRepository = {
     const accessToken = data.session?.access_token
     if (!accessToken) throw new Error('Sign in again before inviting a BOD member.')
 
-    const response = await fetch('/api/admin/bod/invite', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(input),
-    })
+    let response: Response
+    try {
+      response = await fetch('/api/admin/bod/invite', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(input),
+      })
+    } catch (error) {
+      if (error instanceof TypeError) {
+        throw new Error('The BOD invitation API is unreachable. Run npm run dev to start the frontend and API together.')
+      }
+      throw error
+    }
     const result = await response.json() as { message?: unknown }
     if (!response.ok) {
       throw new Error(typeof result.message === 'string' ? result.message : `Invitation failed with HTTP ${response.status}.`)

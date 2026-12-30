@@ -4,9 +4,9 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "concurrently \"vite\" \"npm run dev:api\"",
     "dev:api": "node server/esewa-server.mjs",
-    "dev:all": "concurrently \"npm run dev\" \"npm run dev:api\"",
+    "dev:all": "npm run dev",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "test:supabase": "node scripts/test-supabase-connection.mjs",
