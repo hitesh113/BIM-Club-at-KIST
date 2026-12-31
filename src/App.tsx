@@ -380,6 +380,24 @@ function App() {
     if (!supabase) return
 
     let isMounted = true
+    const callbackParams = new URLSearchParams(window.location.search)
+    const isGoogleOAuthCallback = callbackParams.get('auth') === 'google'
+    const googleOAuthError = callbackParams.get('error_description')
+    const completeGoogleOAuthCallback = (session: Session | null, profileReady: boolean) => {
+      if (!isGoogleOAuthCallback) return
+      window.history.replaceState(window.history.state, '', window.location.pathname)
+      if (googleOAuthError) {
+        setAuthFeedback({ kind: 'error', message: `Google sign-in failed: ${googleOAuthError}` })
+        setPage('login')
+      } else if (session && profileReady) {
+        setPage('dashboard')
+      } else {
+        setPage('login')
+      }
+      if (!session && !googleOAuthError) {
+        setAuthFeedback({ kind: 'error', message: 'Google sign-in did not complete. Please try again.' })
+      }
+    }
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
       if (event === 'SIGNED_IN' || event === 'INITIAL_SESSION') return
       window.setTimeout(() => {
@@ -392,18 +410,21 @@ function App() {
       }, 0)
     })
 
-    void supabase.auth.getSession().then(({ data, error }) => {
+    void supabase.auth.getSession().then(async ({ data, error }) => {
       if (!isMounted) return
       if (error) {
         setAuthLoading(false)
         setAuthFeedback({ kind: 'error', message: `Unable to restore your session: ${error.message}` })
+        completeGoogleOAuthCallback(null, false)
         return
       }
-      return syncAuthSession(data.session)
+      const profileReady = await syncAuthSession(data.session)
+      completeGoogleOAuthCallback(data.session, profileReady)
     }).catch((error: unknown) => {
       if (!isMounted) return
       setAuthLoading(false)
       setAuthFeedback({ kind: 'error', message: error instanceof Error ? error.message : 'Unable to restore your session.' })
+      completeGoogleOAuthCallback(null, false)
     })
 
     return () => {
@@ -673,6 +694,35 @@ function App() {
       }
     } catch (error) {
       setAuthFeedback({ kind: 'error', message: error instanceof Error ? error.message : 'Sign in failed. Please try again.' })
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
+  const signInWithGoogle = async () => {
+    if (!supabase) {
+      setAuthFeedback({ kind: 'error', message: 'Supabase is not configured. Add the project environment variables to sign in.' })
+      return
+    }
+
+    setAuthBusy(true)
+    setAuthFeedback(null)
+    try {
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo: `${window.location.origin}/?auth=google` },
+      })
+      if (error) {
+        const providerDisabled = /unsupported provider|provider is not enabled/i.test(error.message)
+        setAuthFeedback({
+          kind: 'error',
+          message: providerDisabled
+            ? 'Google sign-in is not enabled for this Supabase project. Enable Google under Authentication → Providers in the Supabase Dashboard and save the Google client ID and secret.'
+            : error.message,
+        })
+      }
+    } catch (error) {
+      setAuthFeedback({ kind: 'error', message: error instanceof Error ? error.message : 'Google sign-in failed. Please try again.' })
     } finally {
       setAuthBusy(false)
     }
@@ -1029,7 +1079,7 @@ function App() {
         <main className="page-content">{liveDataError && <div className="event-data-error" role="alert"><span><b>Live club data could not be refreshed.</b><small>{liveDataError}</small></span></div>}{liveEventError && <div className="event-data-error" role="alert"><span><b>Live event updates are unavailable.</b><small>{liveEventError}</small></span></div>}<PageHeading page={page} role={role} onCreate={() => startEventEditor()} onNavigate={navigate} canCreateEvents={role !== 'BOD' || boardPermissions.includes('events.manage')} />{renderContent()}</main>
       </div>
     </>}
-    {publicMode && <main className="public-main">{page !== 'home' && <div className="public-back-row"><button className="icon-button back-button" aria-label="Go back" title="Go back" disabled={!canGoBack} onClick={goBack}><ChevronLeft size={16} /></button></div>}{renderContent()}</main>}
+    {publicMode && <main className="public-main">{renderContent()}</main>}
     {eventModal && <EventEditor event={editingEvent} form={eventForm} setForm={setEventForm} saving={eventSaving} error={eventMutationError} onClose={() => setEventModal(false)} onSave={saveEvent} />}
     {donationModal && <DonationEditor
       role={donationRole}
@@ -1086,7 +1136,7 @@ function App() {
   function renderContent() {
     if (privatePages.has(page) && authLoading) return <div className="auth-loading" role="status">Restoring your session…</div>
     if (privatePages.has(page) && (!authUser || !role)) {
-      return <AuthPage mode="login" busy={authBusy} feedback={authFeedback} onSignIn={signIn} onSignUp={signUp} onNavigate={navigate} />
+      return <AuthPage mode="login" busy={authBusy} feedback={authFeedback} onSignIn={signIn} onSignUp={signUp} onGoogleSignIn={signInWithGoogle} onNavigate={navigate} />
     }
     if (role === 'BOD' && !canAccessBodPage(page, boardPermissions)) {
       return <AccessDenied onNavigate={() => navigate('dashboard')} />
@@ -1098,7 +1148,7 @@ function App() {
       if (page === 'about') return <AboutPage events={events} members={members} registrations={registrations} onNavigate={navigate} />
       if (page === 'events') return <><EventsPage events={filteredEvents} loading={eventsLoading} error={eventsError} mutationError={eventMutationError} onRetry={retryEvents} search={search} setSearch={setSearch} category={category} setCategory={setCategory} statusFilter={statusFilter} setStatusFilter={setStatusFilter} onEvent={openEvent} /><PublicFooter onNavigate={navigate} /></>
       if (page === 'event-detail') return <EventDetails event={selectedEvent} registrations={registrations} onRegister={() => navigate('login')} />
-      if (page === 'login' || page === 'register') return <AuthPage mode={page} busy={authBusy} feedback={authFeedback} onSignIn={signIn} onSignUp={signUp} onNavigate={navigate} />
+      if (page === 'login' || page === 'register') return <AuthPage mode={page} busy={authBusy} feedback={authFeedback} onSignIn={signIn} onSignUp={signUp} onGoogleSignIn={signInWithGoogle} onNavigate={navigate} />
       return <LandingPage events={events} onNavigate={navigate} onEvent={openEvent} />
     }
     const countFor = (id: string) => registrations.filter((item) => item.eventId === id && item.status !== 'Cancelled').length
@@ -1486,12 +1536,13 @@ function EventDetails({ event, registrations, isRegistered = false, registration
   const open = event.status === 'Registration Open' && available > 0 && event.registrationDeadline >= todayDate() && event.date >= todayDate()
   return <div className="detail-page"><div className="detail-layout"><div className="detail-main"><div className="detail-image"><img src={event.image} alt="" /><span className="category-pill">{event.category}</span></div><div className="detail-kicker"><StatusBadge status={event.status} /> <span>·</span> {formatDate(event.date, { month: 'long', day: 'numeric', year: 'numeric' })}</div><h1>{event.title}</h1><p className="detail-description">{event.description}</p><div className="detail-facts"><div><CalendarDays size={18} /><span><small>DATE & TIME</small><b>{formatDate(event.date, { weekday: 'long', month: 'long', day: 'numeric' })}</b><span>{event.startTime} – {event.endTime}</span></span></div><div><MapPin size={18} /><span><small>LOCATION</small><b>{event.location}</b><span>Kathmandu, Nepal</span></span></div><div><Users size={18} /><span><small>CAPACITY</small><b>{event.maxParticipants} seats</b><span>Registration closes {formatDate(event.registrationDeadline, { month: 'long', day: 'numeric' })}</span></span></div></div><div className="detail-about"><h2>About this event</h2><p>{event.description} Bring your laptop, your questions, and an open mind. All BIM students are welcome; no prior experience is needed.</p></div></div><aside className="registration-card"><div className="eyebrow">{event.isPaid ? 'PAID REGISTRATION' : 'SAVE YOUR SEAT'}</div><h3>{event.isPaid ? formatMoney(event.price ?? 0) : 'Free event'}</h3><p>{formatDate(event.date, { month: 'long', day: 'numeric' })} · {event.startTime} – {event.endTime}</p><div className="capacity-line"><div><b>{event.maxParticipants}</b><span> seats</span></div><small>{count} registered</small></div><div className="capacity-track"><span style={{ width: `${Math.min(100, count / event.maxParticipants * 100)}%` }} /></div><div className="seat-count"><span><i />{available} seats available</span><b>{Math.round(count / event.maxParticipants * 100)}%</b></div>{isRegistered ? <><div className="registered-note"><CheckCircle2 size={17} /><span><b>You’re on the list</b><small>{registrationStatus === 'Attended' ? 'Attendance verified' : 'Registration confirmed'}</small></span></div>{onCancel && <button className="button button-cancel" onClick={onCancel}>Cancel registration</button>}</> : <button className={`button ${open ? 'button-primary' : 'button-disabled'}`} disabled={!open} onClick={onRegister}>{open ? event.isPaid ? `Pay ${formatMoney(event.price ?? 0)} with eSewa` : 'Register for free' : available === 0 ? 'Event is full' : 'Registration closed'} {open && <ArrowRight size={15} />}</button>}<small className="registration-note">{event.isPaid ? 'Secure payment by eSewa is required to confirm your seat.' : 'No fee · Open to KIST students'}</small></aside></div></div>
 }
-function AuthPage({ mode, busy, feedback, onSignIn, onSignUp, onNavigate }: {
+function AuthPage({ mode, busy, feedback, onSignIn, onSignUp, onGoogleSignIn, onNavigate }: {
   mode: 'login' | 'register'
   busy: boolean
   feedback: AuthFeedback
   onSignIn: (email: string, password: string) => Promise<void>
   onSignUp: (fullName: string, email: string, password: string) => Promise<void>
+  onGoogleSignIn: () => Promise<void>
   onNavigate: (page: Page) => void
 }) {
   const [fullName, setFullName] = useState('')
@@ -1515,6 +1566,8 @@ function AuthPage({ mode, busy, feedback, onSignIn, onSignUp, onNavigate }: {
         <label className="form-label">Email<input autoComplete="email" type="email" required value={email} onChange={(event) => setEmail(event.target.value)} /></label>
         <label className="form-label">Password<input autoComplete={mode === 'login' ? 'current-password' : 'new-password'} type="password" minLength={6} required value={password} onChange={(event) => setPassword(event.target.value)} /></label>
         <button className="button button-primary auth-submit" type="submit" disabled={busy}>{busy ? 'Please wait…' : mode === 'login' ? 'Sign in to workspace' : 'Create account'} {!busy && <ArrowRight size={15} />}</button>
+        <div className="auth-divider"><span>or</span></div>
+        <button className="button button-quiet auth-google" type="button" disabled={busy} onClick={() => void onGoogleSignIn()}><span className="auth-google-mark" aria-hidden="true">G</span> Continue with Google</button>
         <div className="auth-switch">{mode === 'login' ? 'New to the club?' : 'Already a member?'} <button type="button" onClick={() => onNavigate(mode === 'login' ? 'register' : 'login')}>{mode === 'login' ? 'Create a profile' : 'Sign in'}</button></div>
       </form>
     </div>

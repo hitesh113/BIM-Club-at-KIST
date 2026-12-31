@@ -58,6 +58,10 @@ Member registration and sign-in use Supabase email/password authentication. Regi
 
 Enable the Email provider in Supabase Auth. The Supabase client persists and restores sessions and handles Auth callback URLs. If email confirmation is enabled in Supabase, a new user must follow the confirmation link before signing in; configure the Supabase Site URL and redirect URL allowlist for the local Vite origin and deployed app origin.
 
+Google sign-in is also available on the sign-in and registration forms. Create or use a Google OAuth web client, add `https://okphwkwdxfvttprjylux.supabase.co/auth/v1/callback` under Google Cloud's authorized redirect URIs, then enable Google under Supabase Dashboard → **Authentication → Sign In / Providers → Google** and enter the OAuth client ID and secret. The project has already been tested: the local OAuth endpoint returns `Unsupported provider: provider is not enabled` until Google is enabled in Supabase.
+
+In Supabase Dashboard → **Authentication → URL Configuration**, allow the local app URL `http://localhost:5174/**` and `http://localhost:5173/**`, plus the deployed app URL `https://<your-domain>/**` (use the actual Vite port/domain). The app returns OAuth users to `/?auth=google` on the current origin and opens their workspace after their profile is loaded. Keep the Google client secret in Supabase only; it is not a frontend environment variable.
+
 ## Workspace access
 
 - **Admin:** members, events, attendance records, donations, files, reports, and activity log.

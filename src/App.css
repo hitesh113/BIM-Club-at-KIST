@@ -533,6 +533,10 @@ button:disabled{cursor:not-allowed}
 .auth-feedback{margin:0 0 16px;padding:11px 12px;border-radius:6px;font-size:11px;line-height:1.5}
 .auth-feedback-error{border:1px solid #f0d0cd;background:#fff4f2;color:#9b4038}
 .auth-feedback-success{border:1px solid #cfe5d2;background:#f0f8f0;color:#3d7247}
+.auth-divider{display:flex;align-items:center;gap:10px;margin:14px 0;color:#8a958d;font-size:10px}
+.auth-divider:before,.auth-divider:after{height:1px;flex:1;background:#e8ede7;content:''}
+.auth-google{width:100%;gap:9px}
+.auth-google-mark{color:#4285f4;font-size:16px;font-weight:700}
 .auth-loading{min-height:180px;display:grid;place-items:center;color:#66756a;font-size:13px}
 .auth-submit:disabled{opacity:.65;cursor:wait}
 
