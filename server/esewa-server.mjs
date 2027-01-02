@@ -15,10 +15,156 @@ const merchantSecret = process.env.ESEWA_MERCHANT_SECRET ?? ''
 const supabaseUrl = process.env.SUPABASE_URL ?? process.env.VITE_SUPABASE_URL ?? ''
 const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY ?? ''
 const appBaseUrl = (process.env.APP_BASE_URL ?? 'http://localhost:5173').replace(/\/+$/, '')
-const productCode = process.env.ESEWA_PRODUCT_CODE || process.env.VITE_ESEWA_PRODUCT_CODE || merchantCode || 'BIMCLUB'
+const stripeSecretKey = (process.env.STRIPE_SECRET_KEY ?? '').trim()
+const stripeWebhookSecret = (process.env.STRIPE_WEBHOOK_SECRET ?? '').trim()
+const rawProductCode = process.env.ESEWA_PRODUCT_CODE || process.env.VITE_ESEWA_PRODUCT_CODE || ''
+const esewaEnvDefault = (process.env.ESEWA_ENV ?? process.env.VITE_ESEWA_ENV ?? 'sandbox').toLowerCase() === 'production' ? 'production' : 'sandbox'
+const resolveEsewaProductCode = (environment, requestedProductCode = '') => {
+  const candidate = String(requestedProductCode || rawProductCode || '').trim()
+  if (environment === 'sandbox' && (!candidate || (merchantCode === 'EPAYTEST' && candidate === 'BIMCLUB'))) {
+    return merchantCode || 'EPAYTEST'
+  }
+  return candidate || merchantCode || 'EPAYTEST'
+}
+const productCode = resolveEsewaProductCode(esewaEnvDefault)
+const getEsewaStatusUrl = (environment = esewaEnvDefault) => environment === 'production'
+  ? 'https://epay.esewa.com.np/api/epay/transaction/status/'
+  : 'https://rc-epay.esewa.com.np/api/epay/transaction/status/'
+
+const checkEsewaTransactionStatus = async ({ productCodeValue, totalAmount, transactionUuid, environment = esewaEnvDefault }) => {
+  const url = new URL(getEsewaStatusUrl(environment))
+  url.searchParams.set('product_code', productCodeValue)
+  url.searchParams.set('total_amount', String(totalAmount))
+  url.searchParams.set('transaction_uuid', transactionUuid)
+
+  const statusResponse = await fetch(url.toString(), { method: 'GET' })
+  if (!statusResponse.ok) {
+    throw new Error(`eSewa status check failed with HTTP ${statusResponse.status}.`)
+  }
+  const statusData = await statusResponse.json().catch(() => null)
+  if (!statusData || typeof statusData !== 'object') {
+    throw new Error('eSewa returned an invalid status response.')
+  }
+  return statusData
+}
 const supabaseAdmin = supabaseUrl && supabaseServiceRoleKey
   ? createClient(supabaseUrl, supabaseServiceRoleKey, { auth: { persistSession: false, autoRefreshToken: false } })
   : null
+
+const verifyStripeWebhookSignature = (rawBody, signatureHeader, secret) => {
+  if (!signatureHeader || !secret) return false
+  const parts = String(signatureHeader).split(',')
+  let timestamp = ''
+  const signatures = []
+  for (const part of parts) {
+    const [key, value] = part.trim().split('=')
+    if (key === 't') timestamp = value
+    if (key === 'v1' && value) signatures.push(value)
+  }
+  if (!timestamp || signatures.length === 0) return false
+  const ageSeconds = Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp))
+  if (!Number.isFinite(ageSeconds) || ageSeconds > 300) return false
+
+  const signedPayload = `${timestamp}.${rawBody.toString('utf8')}`
+  const expected = crypto.createHmac('sha256', secret).update(signedPayload).digest('hex')
+  return signatures.some((sig) => {
+    if (sig.length !== expected.length) return false
+    return crypto.timingSafeEqual(Buffer.from(sig, 'hex'), Buffer.from(expected, 'hex'))
+  })
+}
+
+const completeEventRegistrationWithFallback = async ({ transactionUuid, memberId, paidAmount, paymentMethod }) => {
+  const withMethod = await supabaseAdmin.rpc('complete_paid_event_registration', {
+    target_transaction_uuid: transactionUuid,
+    target_member_id: memberId,
+    target_paid_amount: paidAmount,
+    target_payment_method: paymentMethod,
+  })
+  if (!withMethod.error) return withMethod
+  // Fallback if migration 009 hasn't been applied yet (3-arg signature)
+  if (String(withMethod.error.message ?? '').includes('function') && String(withMethod.error.message ?? '').includes('does not exist')) {
+    return supabaseAdmin.rpc('complete_paid_event_registration', {
+      target_transaction_uuid: transactionUuid,
+      target_member_id: memberId,
+      target_paid_amount: paidAmount,
+    })
+  }
+  return withMethod
+}
+
+// Stripe Webhook MUST receive the raw request body before express.json()
+app.post('/api/stripe/webhook', express.raw({ type: 'application/json' }), async (request, response) => {
+  try {
+    if (!stripeWebhookSecret) {
+      response.status(503).json({ message: 'STRIPE_WEBHOOK_SECRET is not configured.' })
+      return
+    }
+    const sigHeader = request.get('stripe-signature') ?? ''
+    if (!verifyStripeWebhookSignature(request.body, sigHeader, stripeWebhookSecret)) {
+      response.status(400).json({ message: 'Invalid Stripe webhook signature.' })
+      return
+    }
+
+    const event = JSON.parse(request.body.toString('utf8'))
+    const eventType = String(event?.type ?? '')
+    const obj = event?.data?.object ?? {}
+
+    if (eventType === 'checkout.session.completed' || eventType === 'checkout.session.async_payment_succeeded') {
+      const metadata = obj.metadata ?? {}
+      const paymentType = String(metadata.type ?? '')
+      const paidAmount = Number(obj.amount_total ?? 0) / 100
+      const transactionUuid = String(metadata.transaction_uuid ?? obj.id ?? '')
+
+      if (paymentType === 'event' && metadata.event_id && metadata.member_id && supabaseAdmin && obj.payment_status === 'paid') {
+        const { error } = await completeEventRegistrationWithFallback({
+          transactionUuid,
+          memberId: String(metadata.member_id),
+          paidAmount,
+          paymentMethod: 'Stripe',
+        })
+        if (error && !String(error.message ?? '').includes('already registered')) {
+          console.error('Webhook event registration error:', error)
+          response.status(500).json({ received: false, message: error.message })
+          return
+        }
+      } else if (paymentType === 'donation' && supabaseAdmin && obj.payment_status === 'paid') {
+        const { error } = await supabaseAdmin
+          .from('donations')
+          .insert({
+            donor_profile_id: metadata.member_id || null,
+            contributor_name: String(metadata.donor_name ?? 'BIM Club supporter'),
+            purpose: String(metadata.purpose ?? 'Club donation'),
+            amount: paidAmount,
+            status: 'received',
+            payment_method: 'Stripe',
+            payment_ref: obj.id,
+            paid_amount: paidAmount,
+            paid_at: new Date().toISOString(),
+          })
+        // Ignore unique violation (duplicate webhook delivery) or missing optional columns
+        if (error && error.code !== '23505') {
+          console.error('Webhook donation insert error:', error)
+        }
+      }
+    } else if (eventType === 'checkout.session.expired') {
+      const transactionUuid = String(obj?.metadata?.transaction_uuid ?? '')
+      if (transactionUuid && supabaseAdmin) {
+        await supabaseAdmin
+          .from('event_payment_intents')
+          .delete()
+          .eq('transaction_uuid', transactionUuid)
+          .is('completed_at', null)
+      }
+    } else if (eventType === 'charge.refunded') {
+      console.log('Stripe charge refunded:', obj.id, 'amount_refunded:', Number(obj.amount_refunded ?? 0) / 100)
+    }
+
+    response.json({ received: true })
+  } catch (error) {
+    console.error('Stripe webhook error:', error)
+    response.status(400).json({ message: error instanceof Error ? error.message : 'Webhook handling failed.' })
+  }
+})
 
 app.use(express.json({ limit: '1mb' }))
 app.use((request, response, next) => {
@@ -145,9 +291,6 @@ const verifyEsewaCallback = (payload) => {
 
 const buildEsewaResponse = ({
   amount,
-  purpose,
-  donorName,
-  merchantCodeValue,
   productCodeValue,
   successUrl,
   failureUrl,
@@ -160,12 +303,12 @@ const buildEsewaResponse = ({
   }
 
   const totalAmount = numericAmount.toFixed(2)
-  const productCode = productCodeValue || 'BIMCLUB'
+  const resolvedProductCode = resolveEsewaProductCode(environment, productCodeValue)
   const uuid = transactionId || `bim-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
   const signature = createSignature({
     totalAmount,
     transactionUuid: uuid,
-    productCode,
+    productCode: resolvedProductCode,
     secret: merchantSecret,
   })
 
@@ -175,20 +318,16 @@ const buildEsewaResponse = ({
       : 'https://rc-epay.esewa.com.np/api/epay/main/v2/form',
     payload: {
       amount: totalAmount,
-      tax_amount: '0.00',
+      tax_amount: '0',
       total_amount: totalAmount,
       transaction_uuid: uuid,
-      product_code: productCode,
-      merchant_code: merchantCodeValue,
-      product_service_charge: '0.00',
-      product_service_charge_amount: '0.00',
-      product_delivery_charge: '0.00',
+      product_code: resolvedProductCode,
+      product_service_charge: '0',
+      product_delivery_charge: '0',
       success_url: successUrl,
       failure_url: failureUrl,
       signed_field_names: 'total_amount,transaction_uuid,product_code',
       signature,
-      purpose: purpose || 'Club donation',
-      donor_name: donorName || 'BIM Club member',
     },
   }
 }
@@ -197,6 +336,8 @@ app.get('/api/esewa/health', (_request, response) => {
   response.json({
     ok: true,
     merchantConfigured: Boolean(merchantCode && merchantSecret),
+    environment: esewaEnvDefault,
+    productCode,
     port,
   })
 })
@@ -308,16 +449,17 @@ app.post('/api/esewa/create-payment', (request, response) => {
           })
           if (intentError) throw intentError
 
+          const esewaEnvironment = String(payload.environment ?? process.env.VITE_ESEWA_ENV ?? 'sandbox').toLowerCase() === 'production' ? 'production' : 'sandbox'
           const result = buildEsewaResponse({
             amount: Number(expectedAmount),
             purpose: String(payload.purpose || 'Event registration'),
             donorName: String(payload.donorName || 'BIM Club member'),
             merchantCodeValue: merchantCode,
-            productCodeValue: productCode,
+            productCodeValue: resolveEsewaProductCode(esewaEnvironment),
             successUrl: `${appBaseUrl}/`,
             failureUrl: `${appBaseUrl}/?event_payment=failed&event_id=${encodeURIComponent(String(payload.eventId))}`,
             transactionId,
-            environment: String(payload.environment ?? process.env.VITE_ESEWA_ENV ?? 'sandbox').toLowerCase() === 'production' ? 'production' : 'sandbox',
+            environment: esewaEnvironment,
           })
           response.json(result)
         } catch (error) {
@@ -389,7 +531,7 @@ app.post('/api/esewa/complete-event-payment', async (request, response) => {
       response.status(400).json({ message: 'The eSewa payment was created for a different merchant product.' })
       return
     }
-    const amount = Number(payload.total_amount)
+    const amount = Number(String(payload.total_amount).replace(/,/g, ''))
     if (!Number.isFinite(amount) || amount <= 0) {
       response.status(400).json({ message: 'The eSewa payment amount is invalid.' })
       return
@@ -408,13 +550,24 @@ app.post('/api/esewa/complete-event-payment', async (request, response) => {
       return
     }
 
+    const statusCheck = await checkEsewaTransactionStatus({
+      productCodeValue: String(payload.product_code),
+      totalAmount: amount.toFixed(2),
+      transactionUuid: String(payload.transaction_uuid),
+      environment: esewaEnvDefault,
+    })
+    if (String(statusCheck.status ?? '').toUpperCase() !== 'COMPLETE') {
+      response.status(400).json({ message: `eSewa transaction status is "${statusCheck.status ?? 'unknown'}", not COMPLETE.` })
+      return
+    }
+
     const { error: registrationError } = await supabaseAdmin.rpc('complete_paid_event_registration', {
       target_transaction_uuid: String(payload.transaction_uuid),
       target_member_id: user.id,
       target_paid_amount: amount,
     })
     if (registrationError) throw registrationError
-    response.json({ eventId: intent.event_id })
+    response.json({ eventId: intent.event_id, refId: statusCheck.ref_id ?? payload.transaction_code ?? null })
   } catch (error) {
     response.status(error?.status ?? 400).json({
       message: error instanceof Error ? error.message : 'Unable to confirm the eSewa event payment.',
@@ -437,7 +590,7 @@ app.post('/api/esewa/verify-payment', (request, response) => {
     }
 
     const expectedSignature = createSignature({
-      totalAmount: Number(amount).toFixed(2),
+      totalAmount: Number(String(amount).replace(/,/g, '')).toFixed(2),
       transactionUuid: transaction_uuid,
       productCode: product_code,
       secret: merchantSecret,
@@ -460,6 +613,293 @@ app.post('/api/esewa/verify-payment', (request, response) => {
   }
 })
 
+app.post('/api/esewa/status', async (request, response) => {
+  try {
+    const transactionUuid = typeof request.body?.transaction_uuid === 'string' ? request.body.transaction_uuid.trim() : ''
+    const totalAmountRaw = String(request.body?.total_amount ?? '').replace(/,/g, '')
+    const totalAmount = Number(totalAmountRaw)
+    const environment = String(request.body?.environment ?? esewaEnvDefault).toLowerCase() === 'production' ? 'production' : 'sandbox'
+    const productCodeValue = resolveEsewaProductCode(environment, request.body?.product_code)
+
+    if (!transactionUuid || !Number.isFinite(totalAmount) || totalAmount <= 0) {
+      response.status(400).json({ message: 'Provide a valid transaction_uuid and positive total_amount.' })
+      return
+    }
+
+    const statusData = await checkEsewaTransactionStatus({
+      productCodeValue,
+      totalAmount: totalAmount.toFixed(2),
+      transactionUuid,
+      environment,
+    })
+    response.json({
+      ok: true,
+      status: statusData.status ?? 'UNKNOWN',
+      totalAmount: statusData.total_amount ?? totalAmount.toFixed(2),
+      transactionUuid: statusData.transaction_uuid ?? transactionUuid,
+      refId: statusData.ref_id ?? null,
+    })
+  } catch (error) {
+    response.status(502).json({
+      message: error instanceof Error ? error.message : 'Unable to check eSewa transaction status.',
+    })
+  }
+})
+
+const stripeRequest = async (endpoint, { method = 'GET', params } = {}) => {
+  if (!stripeSecretKey) {
+    const error = new Error('STRIPE_SECRET_KEY is missing in .env.local. Add a free Stripe test key (sk_test_...) from dashboard.stripe.com and restart the backend.')
+    error.status = 400
+    throw error
+  }
+
+  const options = {
+    method,
+    headers: {
+      Authorization: `Bearer ${stripeSecretKey}`,
+    },
+  }
+  if (params) {
+    options.headers['Content-Type'] = 'application/x-www-form-urlencoded'
+    options.body = new URLSearchParams(params).toString()
+  }
+
+  const stripeResponse = await fetch(`https://api.stripe.com/v1${endpoint}`, options)
+  const data = await stripeResponse.json().catch(() => ({}))
+  if (!stripeResponse.ok) {
+    const error = new Error(data?.error?.message || `Stripe request failed with HTTP ${stripeResponse.status}.`)
+    error.status = stripeResponse.status >= 400 && stripeResponse.status < 500 ? 400 : 502
+    throw error
+  }
+  return data
+}
+
+app.get('/api/stripe/health', (_request, response) => {
+  response.json({
+    ok: true,
+    configured: Boolean(stripeSecretKey),
+    mode: stripeSecretKey.startsWith('sk_live_') ? 'live' : 'test',
+  })
+})
+
+app.post('/api/stripe/create-checkout-session', async (request, response) => {
+  try {
+    if (!stripeSecretKey) {
+      response.status(400).json({
+        message: 'STRIPE_SECRET_KEY is missing in .env.local. Add a free Stripe test key (sk_test_...) from dashboard.stripe.com/test/apikeys and restart npm run dev.',
+      })
+      return
+    }
+
+    const payload = request.body ?? {}
+    const eventId = typeof payload.eventId === 'string' ? payload.eventId.trim() : ''
+    let amountNpr = Number(payload.amount)
+    let purpose = String(payload.purpose || 'BIM Club donation').trim().slice(0, 120)
+    const donorName = String(payload.donorName || 'BIM Club member').trim().slice(0, 120)
+    let transactionUuid = `STRIPE-${crypto.randomUUID()}`
+    let memberId = ''
+
+    if (eventId) {
+      const user = await getAuthenticatedUser(request)
+      memberId = user.id
+
+      await supabaseAdmin
+        .from('event_payment_intents')
+        .delete()
+        .eq('event_id', eventId)
+        .eq('member_id', user.id)
+        .is('completed_at', null)
+
+      const { data: expectedAmount, error: intentError } = await supabaseAdmin.rpc('create_event_payment_intent', {
+        target_event_id: eventId,
+        target_member_id: user.id,
+        target_transaction_uuid: transactionUuid,
+      })
+      if (intentError) throw intentError
+      amountNpr = Number(expectedAmount)
+    }
+
+    if (!Number.isFinite(amountNpr) || amountNpr <= 0) {
+      response.status(400).json({ message: 'A positive NPR amount is required for Stripe Checkout.' })
+      return
+    }
+
+    const unitAmount = Math.round(amountNpr * 100)
+    const defaultSuccessUrl = eventId
+      ? `${appBaseUrl}/?stripe_event_payment=success&event_id=${encodeURIComponent(eventId)}&session_id={CHECKOUT_SESSION_ID}`
+      : `${appBaseUrl}/?stripe_donation=success&session_id={CHECKOUT_SESSION_ID}`
+    const defaultCancelUrl = eventId
+      ? `${appBaseUrl}/?stripe_event_payment=cancelled&event_id=${encodeURIComponent(eventId)}`
+      : `${appBaseUrl}/?stripe_donation=cancelled`
+
+    const session = await stripeRequest('/checkout/sessions', {
+      method: 'POST',
+      params: {
+        mode: 'payment',
+        success_url: payload.successUrl ? String(payload.successUrl) : defaultSuccessUrl,
+        cancel_url: payload.cancelUrl ? String(payload.cancelUrl) : defaultCancelUrl,
+        'line_items[0][quantity]': '1',
+        'line_items[0][price_data][currency]': 'npr',
+        'line_items[0][price_data][unit_amount]': String(unitAmount),
+        'line_items[0][price_data][product_data][name]': purpose,
+        'line_items[0][price_data][product_data][description]': eventId
+          ? `Paid event registration for ${donorName}`
+          : `Donation by ${donorName}`,
+        'metadata[type]': eventId ? 'event' : 'donation',
+        'metadata[transaction_uuid]': transactionUuid,
+        'metadata[donor_name]': donorName,
+        'metadata[purpose]': purpose,
+        ...(eventId ? { 'metadata[event_id]': eventId } : {}),
+        ...(memberId ? { 'metadata[member_id]': memberId } : {}),
+      },
+    })
+
+    response.json({
+      sessionId: session.id,
+      url: session.url,
+    })
+  } catch (error) {
+    console.error('Stripe create checkout error:', error)
+    response.status(error?.status ?? 400).json({
+      message: error instanceof Error ? error.message : 'Unable to start Stripe Checkout.',
+    })
+  }
+})
+
+app.post('/api/stripe/complete-event-payment', async (request, response) => {
+  try {
+    const user = await getAuthenticatedUser(request)
+    const sessionId = typeof request.body?.sessionId === 'string' ? request.body.sessionId.trim() : ''
+    if (!sessionId) {
+      response.status(400).json({ message: 'Missing Stripe Checkout session ID.' })
+      return
+    }
+
+    const session = await stripeRequest(`/checkout/sessions/${encodeURIComponent(sessionId)}`)
+    if (session.payment_status !== 'paid') {
+      response.status(400).json({ message: `Stripe payment status is "${session.payment_status}", not paid.` })
+      return
+    }
+
+    const metadata = session.metadata ?? {}
+    const eventId = String(metadata.event_id ?? '')
+    const memberId = String(metadata.member_id ?? '')
+    const transactionUuid = String(metadata.transaction_uuid ?? '')
+    if (!eventId || !transactionUuid || memberId !== user.id) {
+      response.status(400).json({ message: 'This Stripe payment session does not match your event registration.' })
+      return
+    }
+
+    const paidAmount = Number(session.amount_total ?? 0) / 100
+    const { error: registrationError } = await completeEventRegistrationWithFallback({
+      transactionUuid,
+      memberId: user.id,
+      paidAmount,
+      paymentMethod: 'Stripe',
+    })
+    if (registrationError) throw registrationError
+
+    response.json({
+      eventId,
+      transactionUuid,
+      paidAmount,
+      paymentIntentId: typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent?.id ?? null,
+    })
+  } catch (error) {
+    console.error('Stripe complete event payment error:', error)
+    response.status(error?.status ?? 400).json({
+      message: error instanceof Error ? error.message : 'Unable to confirm the Stripe event payment.',
+    })
+  }
+})
+
+app.get('/api/stripe/session/:sessionId', async (request, response) => {
+  try {
+    const sessionId = String(request.params.sessionId ?? '').trim()
+    if (!sessionId) {
+      response.status(400).json({ message: 'Missing Stripe session ID.' })
+      return
+    }
+    const session = await stripeRequest(`/checkout/sessions/${encodeURIComponent(sessionId)}?expand[]=payment_intent.latest_charge`)
+    const charge = session?.payment_intent?.latest_charge
+    response.json({
+      sessionId: session.id,
+      status: session.status,
+      paymentStatus: session.payment_status,
+      amount: Number(session.amount_total ?? 0) / 100,
+      currency: String(session.currency ?? 'npr').toUpperCase(),
+      paymentIntentId: typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent?.id ?? null,
+      receiptUrl: typeof charge === 'object' && charge ? charge.receipt_url ?? null : null,
+      metadata: session.metadata ?? {},
+    })
+  } catch (error) {
+    response.status(error?.status ?? 400).json({
+      message: error instanceof Error ? error.message : 'Unable to fetch Stripe session details.',
+    })
+  }
+})
+
+app.post('/api/stripe/refund', async (request, response) => {
+  try {
+    await getAuthenticatedAdmin(request)
+    const paymentIntentId = typeof request.body?.paymentIntentId === 'string' ? request.body.paymentIntentId.trim() : ''
+    const amountNpr = request.body?.amount != null ? Number(request.body.amount) : undefined
+    const reason = typeof request.body?.reason === 'string' ? request.body.reason.trim() : ''
+
+    if (!paymentIntentId) {
+      response.status(400).json({ message: 'paymentIntentId is required to issue a refund.' })
+      return
+    }
+
+    const params = { payment_intent: paymentIntentId }
+    if (amountNpr != null && Number.isFinite(amountNpr) && amountNpr > 0) {
+      params.amount = String(Math.round(amountNpr * 100))
+    }
+    if (['duplicate', 'fraudulent', 'requested_by_customer'].includes(reason)) {
+      params.reason = reason
+    }
+
+    const refund = await stripeRequest('/refunds', { method: 'POST', params })
+    response.json({
+      ok: true,
+      refundId: refund.id,
+      status: refund.status,
+      amount: Number(refund.amount ?? 0) / 100,
+      currency: String(refund.currency ?? 'npr').toUpperCase(),
+    })
+  } catch (error) {
+    console.error('Stripe refund error:', error)
+    response.status(error?.status ?? 400).json({
+      message: error instanceof Error ? error.message : 'Unable to process Stripe refund.',
+    })
+  }
+})
+
+app.post('/api/stripe/verify-donation-session', async (request, response) => {
+  try {
+    const sessionId = typeof request.body?.sessionId === 'string' ? request.body.sessionId.trim() : ''
+    if (!sessionId) {
+      response.status(400).json({ message: 'Missing Stripe Checkout session ID.' })
+      return
+    }
+
+    const session = await stripeRequest(`/checkout/sessions/${encodeURIComponent(sessionId)}`)
+    const paid = session.payment_status === 'paid'
+    const metadata = session.metadata ?? {}
+    response.json({
+      paid,
+      sessionId: session.id,
+      amount: Number(session.amount_total ?? 0) / 100,
+      purpose: String(metadata.purpose ?? 'Club donation'),
+      donorName: String(metadata.donor_name ?? 'BIM Club supporter'),
+    })
+  } catch (error) {
+    response.status(error?.status ?? 400).json({
+      message: error instanceof Error ? error.message : 'Unable to verify Stripe donation session.',
+    })
+  }
+})
+
 app.listen(port, () => {
-  console.log(`eSewa backend listening on http://localhost:${port}`)
+  console.log(`Payment backend listening on http://localhost:${port} (eSewa: ${esewaEnvDefault}, configured: ${Boolean(merchantCode && merchantSecret)}, Stripe: ${Boolean(stripeSecretKey)}, Webhook: ${Boolean(stripeWebhookSecret)})`)
 })

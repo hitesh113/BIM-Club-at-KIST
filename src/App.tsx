@@ -13,6 +13,8 @@ import {
 import type { Session, User } from '@supabase/supabase-js'
 import { supabase } from './lib/supabase'
 import { completeEsewaEventPayment, hasEsewaConfig, submitEsewaPayment } from './lib/esewa'
+import { completeStripeEventPayment, startStripeCheckout, verifyStripeDonationSession } from './lib/stripe'
+import { DonationCheckoutModal } from './components/DonationCheckoutModal'
 import { boardRepository } from './services/boardRepository'
 import { clubRepository, mockClubRepository } from './services/clubRepository'
 import type { ActivityLogEntry, AttendanceRecord, BoardMembership, BoardPermission, ClubEvent, ClubFile, ClubSnapshot, Donation, EventStatus, Member, Notification, Registration, Role } from './types'
@@ -252,6 +254,7 @@ function App() {
   const [profileOpen, setProfileOpen] = useState(false)
   const [eventModal, setEventModal] = useState(false)
   const [donationModal, setDonationModal] = useState(false)
+  const [eventPaymentModal, setEventPaymentModal] = useState<ClubEvent | null>(null)
   const [editingEvent, setEditingEvent] = useState<ClubEvent | null>(null)
   const [eventForm, setEventForm] = useState<EventForm>(blankEvent)
   const [scannerOpen, setScannerOpen] = useState(false)
@@ -957,20 +960,7 @@ function App() {
     try {
       if (event.isPaid) {
         if (!event.price || event.price <= 0) throw new Error('This paid event does not have a valid registration price. Contact the event organizer.')
-        if (!supabase || !hasEsewaConfig) throw new Error('eSewa payments are not configured. Please contact the event organizer.')
-        const { data: { session }, error } = await supabase.auth.getSession()
-        if (error) throw error
-        if (!session?.access_token) throw new Error('Your session expired. Sign in again before paying for this event.')
-        const callbackBase = `${window.location.origin}/?event_payment=`
-        await submitEsewaPayment({
-          amount: event.price,
-          purpose: `Event registration: ${event.title}`,
-          donorName: currentMember.name,
-          eventId: event.id,
-          accessToken: session.access_token,
-          successUrl: `${callbackBase}success&event_id=${encodeURIComponent(event.id)}`,
-          failureUrl: `${callbackBase}failed&event_id=${encodeURIComponent(event.id)}`,
-        })
+        setEventPaymentModal(event)
         return
       }
       const registration = await clubRepository.registerForEvent(event, currentMember)
@@ -996,6 +986,80 @@ function App() {
     if (!rawSearch || authLoading || handledEventPayment.current) return
 
     const parameters = new URLSearchParams(rawSearch)
+    const stripeEventPayment = (parameters.get('stripe_event_payment') ?? '').trim().toLowerCase()
+    const stripeDonation = (parameters.get('stripe_donation') ?? '').trim().toLowerCase()
+    const stripeSessionId = (parameters.get('session_id') ?? '').trim()
+
+    if (stripeEventPayment) {
+      if (stripeEventPayment !== 'success') {
+        handledEventPayment.current = true
+        window.history.replaceState({}, '', `${window.location.pathname}${window.location.hash}`)
+        window.setTimeout(() => notify('Stripe payment was cancelled. You have not been registered.'), 0)
+        return
+      }
+      if (!authUser || !supabase) {
+        window.setTimeout(() => notify('Sign in with the same account to confirm your Stripe event payment.'), 0)
+        return
+      }
+      handledEventPayment.current = true
+      window.history.replaceState({}, '', `${window.location.pathname}${window.location.hash}`)
+      if (!stripeSessionId) {
+        window.setTimeout(() => notify('Stripe returned without a session ID. Your registration was not completed.'), 0)
+        return
+      }
+      void (async () => {
+        try {
+          const { data: { session }, error } = await supabase.auth.getSession()
+          if (error) throw error
+          if (!session?.access_token) throw new Error('Your session expired. Sign in again to confirm this payment.')
+          const result = await completeStripeEventPayment(stripeSessionId, session.access_token)
+          await refreshSnapshot()
+          setSelectedId(result.eventId)
+          setPage('event-detail')
+          notify('Stripe payment confirmed and your event registration is complete!')
+        } catch (error) {
+          notify(error instanceof Error ? error.message : 'Unable to confirm the Stripe event payment.')
+        }
+      })()
+      return
+    }
+
+    if (stripeDonation) {
+      if (stripeDonation !== 'success') {
+        handledEventPayment.current = true
+        window.history.replaceState({}, '', `${window.location.pathname}${window.location.hash}`)
+        window.setTimeout(() => notify('Stripe donation checkout was cancelled.'), 0)
+        return
+      }
+      if (!authUser || !supabase) {
+        window.setTimeout(() => notify('Sign in to record your confirmed Stripe donation.'), 0)
+        return
+      }
+      handledEventPayment.current = true
+      window.history.replaceState({}, '', `${window.location.pathname}${window.location.hash}`)
+      if (!stripeSessionId) return
+      void (async () => {
+        try {
+          const verified = await verifyStripeDonationSession(stripeSessionId)
+          if (!verified.paid) {
+            notify('Stripe payment was not completed.')
+            return
+          }
+          await clubRepository.createDonation({
+            name: role === 'Participant' ? currentMember.name : verified.donorName,
+            purpose: verified.purpose,
+            amount: verified.amount,
+          }, currentMember.id, donationRole, role === 'Admin' || role === 'BOD' && boardPermissions.includes('finance.manage'))
+          await refreshSnapshot()
+          setPage('donations')
+          notify(`Stripe donation of ${formatMoney(verified.amount)} confirmed!`)
+        } catch (error) {
+          notify(error instanceof Error ? error.message : 'Unable to verify Stripe donation.')
+        }
+      })()
+      return
+    }
+
     const paymentState = (parameters.get('event_payment') ?? parameters.get('payment') ?? rawSearch.match(/[?&](?:event_payment|payment)=([^?&]+)/)?.[1] ?? '').trim().toLowerCase()
     const eventId = (parameters.get('event_id') ?? rawSearch.match(/[?&]event_id=([^?&]+)/)?.[1] ?? '').trim()
     const encodedData = parameters.get('data') ?? ''
@@ -1081,7 +1145,46 @@ function App() {
     </>}
     {publicMode && <main className="public-main">{renderContent()}</main>}
     {eventModal && <EventEditor event={editingEvent} form={eventForm} setForm={setEventForm} saving={eventSaving} error={eventMutationError} onClose={() => setEventModal(false)} onSave={saveEvent} />}
-    {donationModal && <DonationEditor
+    {eventPaymentModal && <DonationCheckoutModal
+      mode="event"
+      role={donationRole}
+      memberName={currentMember.name}
+      lockedAmount={eventPaymentModal.price ?? 0}
+      lockedPurpose={`Event registration: ${eventPaymentModal.title}`}
+      eyebrow="PAID EVENT CHECKOUT"
+      heading={`Register for ${eventPaymentModal.title}`}
+      onClose={() => setEventPaymentModal(null)}
+      onStripeRedirect={async () => {
+        if (!supabase) throw new Error('Supabase is not configured. Sign in before registering for a paid event.')
+        const { data: { session }, error } = await supabase.auth.getSession()
+        if (error) throw error
+        if (!session?.access_token) throw new Error('Your session expired. Sign in again before paying for this event.')
+        await startStripeCheckout({
+          amount: eventPaymentModal.price ?? 0,
+          purpose: `Event registration: ${eventPaymentModal.title}`,
+          donorName: currentMember.name,
+          eventId: eventPaymentModal.id,
+          accessToken: session.access_token,
+        })
+      }}
+      onEsewaRedirect={async () => {
+        if (!supabase || !hasEsewaConfig) throw new Error('eSewa sandbox is not configured in .env.local. Use QR or Demo Card for an instant checkout.')
+        const { data: { session }, error } = await supabase.auth.getSession()
+        if (error) throw error
+        if (!session?.access_token) throw new Error('Your session expired. Sign in again before paying for this event.')
+        const callbackBase = `${window.location.origin}/?event_payment=`
+        await submitEsewaPayment({
+          amount: eventPaymentModal.price ?? 0,
+          purpose: `Event registration: ${eventPaymentModal.title}`,
+          donorName: currentMember.name,
+          eventId: eventPaymentModal.id,
+          accessToken: session.access_token,
+          successUrl: `${callbackBase}success&event_id=${encodeURIComponent(eventPaymentModal.id)}`,
+          failureUrl: `${callbackBase}failed&event_id=${encodeURIComponent(eventPaymentModal.id)}`,
+        })
+      }}
+    />}
+    {donationModal && <DonationCheckoutModal
       role={donationRole}
       memberName={currentMember.name}
       onClose={() => setDonationModal(false)}
@@ -1092,7 +1195,6 @@ function App() {
             name: role === 'Participant' ? currentMember.name : donation.name,
           }, currentMember.id, donationRole, role === 'Admin' || role === 'BOD' && boardPermissions.includes('finance.manage'))
           await refreshSnapshot()
-          setDonationModal(false)
           notify(role === 'Participant' ? 'Contribution recorded for confirmation' : 'Donation recorded')
         } catch (error) {
           notify(`Donation was not saved: ${error instanceof Error ? error.message : 'Unable to save donation.'}`)
@@ -1534,7 +1636,7 @@ function EventDetails({ event, registrations, isRegistered = false, registration
   const count = registrations.filter((item) => item.eventId === event.id && item.status !== 'Cancelled').length
   const available = Math.max(0, event.maxParticipants - count)
   const open = event.status === 'Registration Open' && available > 0 && event.registrationDeadline >= todayDate() && event.date >= todayDate()
-  return <div className="detail-page"><div className="detail-layout"><div className="detail-main"><div className="detail-image"><img src={event.image} alt="" /><span className="category-pill">{event.category}</span></div><div className="detail-kicker"><StatusBadge status={event.status} /> <span>·</span> {formatDate(event.date, { month: 'long', day: 'numeric', year: 'numeric' })}</div><h1>{event.title}</h1><p className="detail-description">{event.description}</p><div className="detail-facts"><div><CalendarDays size={18} /><span><small>DATE & TIME</small><b>{formatDate(event.date, { weekday: 'long', month: 'long', day: 'numeric' })}</b><span>{event.startTime} – {event.endTime}</span></span></div><div><MapPin size={18} /><span><small>LOCATION</small><b>{event.location}</b><span>Kathmandu, Nepal</span></span></div><div><Users size={18} /><span><small>CAPACITY</small><b>{event.maxParticipants} seats</b><span>Registration closes {formatDate(event.registrationDeadline, { month: 'long', day: 'numeric' })}</span></span></div></div><div className="detail-about"><h2>About this event</h2><p>{event.description} Bring your laptop, your questions, and an open mind. All BIM students are welcome; no prior experience is needed.</p></div></div><aside className="registration-card"><div className="eyebrow">{event.isPaid ? 'PAID REGISTRATION' : 'SAVE YOUR SEAT'}</div><h3>{event.isPaid ? formatMoney(event.price ?? 0) : 'Free event'}</h3><p>{formatDate(event.date, { month: 'long', day: 'numeric' })} · {event.startTime} – {event.endTime}</p><div className="capacity-line"><div><b>{event.maxParticipants}</b><span> seats</span></div><small>{count} registered</small></div><div className="capacity-track"><span style={{ width: `${Math.min(100, count / event.maxParticipants * 100)}%` }} /></div><div className="seat-count"><span><i />{available} seats available</span><b>{Math.round(count / event.maxParticipants * 100)}%</b></div>{isRegistered ? <><div className="registered-note"><CheckCircle2 size={17} /><span><b>You’re on the list</b><small>{registrationStatus === 'Attended' ? 'Attendance verified' : 'Registration confirmed'}</small></span></div>{onCancel && <button className="button button-cancel" onClick={onCancel}>Cancel registration</button>}</> : <button className={`button ${open ? 'button-primary' : 'button-disabled'}`} disabled={!open} onClick={onRegister}>{open ? event.isPaid ? `Pay ${formatMoney(event.price ?? 0)} with eSewa` : 'Register for free' : available === 0 ? 'Event is full' : 'Registration closed'} {open && <ArrowRight size={15} />}</button>}<small className="registration-note">{event.isPaid ? 'Secure payment by eSewa is required to confirm your seat.' : 'No fee · Open to KIST students'}</small></aside></div></div>
+  return <div className="detail-page"><div className="detail-layout"><div className="detail-main"><div className="detail-image"><img src={event.image} alt="" /><span className="category-pill">{event.category}</span></div><div className="detail-kicker"><StatusBadge status={event.status} /> <span>·</span> {formatDate(event.date, { month: 'long', day: 'numeric', year: 'numeric' })}</div><h1>{event.title}</h1><p className="detail-description">{event.description}</p><div className="detail-facts"><div><CalendarDays size={18} /><span><small>DATE & TIME</small><b>{formatDate(event.date, { weekday: 'long', month: 'long', day: 'numeric' })}</b><span>{event.startTime} – {event.endTime}</span></span></div><div><MapPin size={18} /><span><small>LOCATION</small><b>{event.location}</b><span>Kathmandu, Nepal</span></span></div><div><Users size={18} /><span><small>CAPACITY</small><b>{event.maxParticipants} seats</b><span>Registration closes {formatDate(event.registrationDeadline, { month: 'long', day: 'numeric' })}</span></span></div></div><div className="detail-about"><h2>About this event</h2><p>{event.description} Bring your laptop, your questions, and an open mind. All BIM students are welcome; no prior experience is needed.</p></div></div><aside className="registration-card"><div className="eyebrow">{event.isPaid ? 'PAID REGISTRATION' : 'SAVE YOUR SEAT'}</div><h3>{event.isPaid ? formatMoney(event.price ?? 0) : 'Free event'}</h3><p>{formatDate(event.date, { month: 'long', day: 'numeric' })} · {event.startTime} – {event.endTime}</p><div className="capacity-line"><div><b>{event.maxParticipants}</b><span> seats</span></div><small>{count} registered</small></div><div className="capacity-track"><span style={{ width: `${Math.min(100, count / event.maxParticipants * 100)}%` }} /></div><div className="seat-count"><span><i />{available} seats available</span><b>{Math.round(count / event.maxParticipants * 100)}%</b></div>{isRegistered ? <><div className="registered-note"><CheckCircle2 size={17} /><span><b>You’re on the list</b><small>{registrationStatus === 'Attended' ? 'Attendance verified' : 'Registration confirmed'}</small></span></div>{onCancel && <button className="button button-cancel" onClick={onCancel}>Cancel registration</button>}</> : <button className={`button ${open ? 'button-primary' : 'button-disabled'}`} disabled={!open} onClick={onRegister}>{open ? event.isPaid ? `Pay ${formatMoney(event.price ?? 0)}` : 'Register for free' : available === 0 ? 'Event is full' : 'Registration closed'} {open && <ArrowRight size={15} />}</button>}<small className="registration-note">{event.isPaid ? 'Choose Stripe Checkout or eSewa Sandbox to confirm your seat.' : 'No fee · Open to KIST students'}</small></aside></div></div>
 }
 function AuthPage({ mode, busy, feedback, onSignIn, onSignUp, onGoogleSignIn, onNavigate }: {
   mode: 'login' | 'register'
@@ -1757,61 +1859,162 @@ function AttendanceScanner({ events, registrations, attendance, onClose, onConfi
 }) {
   const [eventId, setEventId] = useState(events[0]?.id ?? '')
   const [registrationId, setRegistrationId] = useState('')
+  const [manualPayload, setManualPayload] = useState('')
+  const [cameras, setCameras] = useState<Array<{ id: string; label: string }>>([])
+  const [selectedCameraId, setSelectedCameraId] = useState('')
   const [scanMessage, setScanMessage] = useState('Starting camera…')
+  const [confirming, setConfirming] = useState(false)
+  const registrationsRef = useRef(registrations)
+  const attendanceRef = useRef(attendance)
+  const eventIdRef = useRef(eventId)
+  const eventsRef = useRef(events)
+  const cameraLifecycleRef = useRef<Promise<void>>(Promise.resolve())
+
+  useEffect(() => { registrationsRef.current = registrations }, [registrations])
+  useEffect(() => { attendanceRef.current = attendance }, [attendance])
+  useEffect(() => { eventIdRef.current = eventId }, [eventId])
+  useEffect(() => { eventsRef.current = events }, [events])
+
   const selected = registrations.find((item) => item.id === registrationId)
-  const duplicate = Boolean(selected && attendance.some((item) => item.registrationId === selected.id))
+  const duplicate = Boolean(selected && (selected.status === 'Attended' || attendance.some((item) => item.registrationId === selected.id)))
+
+  const handleDecodedPayload = (rawValue: string, source: 'camera' | 'manual') => {
+    const trimmed = rawValue.trim()
+    if (!trimmed) {
+      if (source === 'manual') {
+        setRegistrationId('')
+        setScanMessage('Enter an active registration QR payload or scan with the camera.')
+      }
+      return
+    }
+    const decodedId = trimmed.replace(/^BIMCLUB:/i, '').trim()
+    const match = registrationsRef.current.find((item) => item.id === decodedId && item.status !== 'Cancelled')
+    if (!match) {
+      setRegistrationId('')
+      setScanMessage(
+        source === 'camera'
+          ? 'QR code does not belong to an active event registration.'
+          : 'QR payload not recognized. Use an active event registration QR.',
+      )
+      return
+    }
+    const alreadyCheckedIn = match.status === 'Attended' || attendanceRef.current.some((item) => item.registrationId === match.id)
+    const matchedEvent = eventsRef.current.find((event) => event.id === match.eventId)
+    const switchedEvent = eventIdRef.current && eventIdRef.current !== match.eventId
+    setEventId(match.eventId)
+    setRegistrationId(match.id)
+    if (alreadyCheckedIn) {
+      setScanMessage(`${match.name} is already checked in for ${matchedEvent?.title ?? 'this event'}.`)
+    } else if (switchedEvent && matchedEvent) {
+      setScanMessage(`Switched to ${matchedEvent.title}. Review ${match.name}'s details below.`)
+    } else {
+      setScanMessage(source === 'camera' ? 'Participant QR scanned. Review the details below.' : 'Participant QR verified. Review the details below.')
+    }
+  }
 
   useEffect(() => {
-    let scanner: import('html5-qrcode').Html5Qrcode | undefined
     let active = true
-    const startScanner = async () => {
+    let instance: import('html5-qrcode').Html5Qrcode | undefined
+    let started = false
+    let videoEl: HTMLVideoElement | null = null
+    let onVideoReady: (() => void) | undefined
+
+    const previous = cameraLifecycleRef.current
+    const startTask = (async () => {
+      await previous
+      if (!active) return
+
       try {
         const { Html5Qrcode } = await import('html5-qrcode')
         if (!active) return
-        scanner = new Html5Qrcode('attendance-qr-reader')
-        await scanner.start({ facingMode: 'environment' }, { fps: 10, qrbox: 220 }, (decodedText) => {
-          const decodedId = decodedText.startsWith('BIMCLUB:') ? decodedText.slice(8) : decodedText
-          const match = registrations.find((item) => item.id === decodedId && item.status === 'Confirmed')
-          if (!match) return setScanMessage('QR code does not belong to an active event registration.')
-          setEventId(match.eventId)
-          setRegistrationId(match.id)
-          setScanMessage('Participant QR scanned. Review the details below.')
-        }, () => undefined)
+
+        if (!selectedCameraId) {
+          setScanMessage('Looking for cameras…')
+          const available = await Html5Qrcode.getCameras()
+          if (!active) return
+          setCameras(available)
+          if (available.length === 0) {
+            setScanMessage('No camera found. Connect a camera or enter the registration QR payload below.')
+            return
+          }
+          const preferred = available.find((camera) => /virtual|phone|rear|back|environment/i.test(camera.label)) ?? available[0]
+          setSelectedCameraId(preferred.id)
+          return
+        }
+
+        setScanMessage('Connecting to camera…')
+        const qr = new Html5Qrcode('attendance-qr-reader')
+        instance = qr
+        const config = { fps: 10, qrbox: 220 }
+        const onScanSuccess = (decodedText: string) => {
+          if (!active) return
+          handleDecodedPayload(decodedText, 'camera')
+        }
+
+        await qr.start(selectedCameraId, config, onScanSuccess, () => undefined)
+        started = true
+        if (!active) return
+
+        videoEl = document.querySelector<HTMLVideoElement>('#attendance-qr-reader video')
+        if (videoEl && videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+          setScanMessage('Camera ready. Point it at a participant QR code.')
+        } else if (videoEl) {
+          setScanMessage('Camera connected. Waiting for video stream…')
+          onVideoReady = () => {
+            if (active) setScanMessage('Camera ready. Point it at a participant QR code.')
+          }
+          videoEl.addEventListener('playing', onVideoReady, { once: true })
+          videoEl.addEventListener('loadeddata', onVideoReady, { once: true })
+        } else {
+          setScanMessage('Camera ready. Point it at a participant QR code.')
+        }
       } catch {
-        if (active) setScanMessage('Camera unavailable. Enter the registration QR payload below.')
+        if (active) {
+          setScanMessage('Camera unavailable. Allow camera access, switch cameras, or enter the registration QR payload below.')
+        }
       }
-    }
-    void startScanner()
+    })()
+
+    cameraLifecycleRef.current = startTask
+
     return () => {
       active = false
-      void scanner?.stop().catch(() => undefined)
+      if (videoEl && onVideoReady) {
+        videoEl.removeEventListener('playing', onVideoReady)
+        videoEl.removeEventListener('loadeddata', onVideoReady)
+      }
+      cameraLifecycleRef.current = startTask.then(async () => {
+        if (!instance) return
+        if (started) {
+          await instance.stop().catch(() => undefined)
+        }
+        try { instance.clear() } catch { /* ignore clear errors on unmount */ }
+      })
     }
-  }, [registrations])
+  }, [selectedCameraId])
 
-  const submitPayload = (value: string) => {
-    const decodedId = value.startsWith('BIMCLUB:') ? value.slice(8) : value
-    const match = registrations.find((item) => item.id === decodedId && item.status === 'Confirmed')
-    if (!match) {
-      setRegistrationId('')
-      setScanMessage('QR payload not recognized. Use an active event registration QR.')
-      return
+  const confirm = async () => {
+    if (!selected || duplicate || selected.status !== 'Confirmed' || confirming) return
+    setConfirming(true)
+    try {
+      await onConfirm(selected)
+    } finally {
+      setConfirming(false)
     }
-    setEventId(match.eventId)
-    setRegistrationId(match.id)
-    setScanMessage('Participant QR verified. Review the details below.')
   }
 
   return <div className="modal-backdrop" role="presentation">
     <div className="modal donation-editor-modal" role="dialog" aria-modal="true">
-      <div className="modal-heading"><div><span className="eyebrow">QR-BASED ATTENDANCE VERIFICATION</span><h2>Verify participant check-in</h2></div><button className="icon-button" aria-label="Close" onClick={onClose}><X size={19} /></button></div>
+      <div className="modal-heading"><div><span className="eyebrow">QR-BASED ATTENDANCE VERIFICATION</span><h2>Verify participant check-in</h2></div><button className="icon-button" aria-label="Close" disabled={confirming} onClick={onClose}><X size={19} /></button></div>
       <div className="modal-body">
         <label className="form-label">Event<select value={eventId} onChange={(event) => { setEventId(event.target.value); setRegistrationId('') }}>{events.map((event) => <option key={event.id} value={event.id}>{event.title}</option>)}</select></label>
+        {cameras.length > 0 && <label className="form-label">Camera<select value={selectedCameraId} onChange={(event) => setSelectedCameraId(event.target.value)}>{cameras.map((camera, index) => <option key={camera.id} value={camera.id}>{camera.label || `Camera ${index + 1}`}</option>)}</select></label>}
         <div id="attendance-qr-reader" className="qr-reader" />
         <div className="scan-preview"><QrCode size={42} /><b>{scanMessage}</b><small>Allow camera access, or enter an active registration QR payload.</small></div>
-        <label className="form-label">QR payload<input placeholder="BIMCLUB:registration-id" onChange={(event) => submitPayload(event.target.value)} /></label>
+        <label className="form-label">QR payload<input placeholder="BIMCLUB:registration-id" value={manualPayload} onChange={(event) => { setManualPayload(event.target.value); handleDecodedPayload(event.target.value, 'manual') }} /></label>
         {selected && <div className="registered-note"><CheckCircle2 size={17} /><span><b>{selected.name}</b><small>{selected.email} · {duplicate ? 'Already checked in for this event.' : 'Registration confirmed.'}</small></span></div>}
       </div>
-      <div className="modal-footer"><button className="button button-quiet" onClick={onClose}>Cancel</button><button className="button button-primary" disabled={!selected || duplicate || selected.status !== 'Confirmed'} onClick={() => { if (selected) void onConfirm(selected) }}>{duplicate ? 'Already recorded' : 'Confirm attendance'} <Check size={15} /></button></div>
+      <div className="modal-footer"><button className="button button-quiet" disabled={confirming} onClick={onClose}>Cancel</button><button className="button button-primary" disabled={!selected || duplicate || selected.status !== 'Confirmed' || confirming} onClick={() => void confirm()}>{confirming ? 'Recording…' : duplicate ? 'Already recorded' : 'Confirm attendance'} <Check size={15} /></button></div>
     </div>
   </div>
 }
@@ -2446,73 +2649,6 @@ function EventEditor({ event, form, setForm, saving, error, onClose, onSave }: {
         <div className="form-grid-two"><label className="form-label">Status<select value={form.status} onChange={(e) => update('status', e.target.value)}>{(['Draft', 'Published', 'Registration Open', 'Registration Closed', 'Completed', 'Cancelled'] as EventStatus[]).map((status) => <option key={status}>{status}</option>)}</select></label><label className="form-label">Image URL<input value={form.image} onChange={(e) => update('image', e.target.value)} placeholder="Optional image URL" /></label></div>
       </div>
       <div className="modal-footer"><button className="button button-quiet" disabled={saving} onClick={onClose}>Cancel</button><button className="button button-primary" disabled={saving} onClick={() => void onSave(form)}>{saving ? 'Saving…' : event ? 'Save changes' : 'Create event'} {!saving && <ArrowRight size={15} />}</button></div>
-    </div>
-  </div>
-}
-function DonationEditor({ onClose, onSave, role, memberName }: {
-  onClose: () => void
-  onSave: (donation: Omit<Donation, 'id' | 'date' | 'status'>) => Promise<void>
-  role: Role
-  memberName: string
-}) {
-  const [name, setName] = useState(role === 'Participant' ? memberName : '')
-  const [purpose, setPurpose] = useState('')
-  const [amount, setAmount] = useState('')
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState('')
-  const isFormReady = Boolean(purpose.trim()) && Boolean(amount) && Number(amount) > 0 && (role === 'Participant' || name.trim())
-
-  const submit = async () => {
-    setSaving(true)
-    setError('')
-    try {
-      await onSave({ name: role === 'Participant' ? memberName : name, purpose, amount: Number(amount) })
-    } catch (saveError) {
-      setError(saveError instanceof Error ? saveError.message : 'Unable to save this donation.')
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const payWithEsewa = async () => {
-    try {
-      if (!isFormReady) {
-        setError('Enter the contributor, purpose, and amount before opening eSewa.')
-        return
-      }
-      if (!hasEsewaConfig) {
-        setError('Set VITE_ESEWA_MERCHANT_CODE and the callback URLs in .env.local before using the eSewa payment flow.')
-        return
-      }
-
-      await submitEsewaPayment({
-        amount: Number(amount),
-        purpose: purpose.trim(),
-        donorName: role === 'Participant' ? memberName : name.trim(),
-        merchantCode: import.meta.env.VITE_ESEWA_MERCHANT_CODE,
-        productCode: import.meta.env.VITE_ESEWA_PRODUCT_CODE,
-        successUrl: import.meta.env.VITE_ESEWA_SUCCESS_URL,
-        failureUrl: import.meta.env.VITE_ESEWA_FAILURE_URL,
-      })
-    } catch (paymentError) {
-      setError(paymentError instanceof Error ? paymentError.message : 'Unable to start the eSewa payment flow.')
-    }
-  }
-
-  return <div className="modal-backdrop" role="presentation">
-    <div className="modal donation-editor-modal" role="dialog" aria-modal="true" aria-labelledby="donation-modal-title">
-      <div className="modal-heading"><div><span className="eyebrow">CLUB FINANCE</span><h2 id="donation-modal-title">{role === 'Participant' ? 'Make a contribution' : 'Add donation'}</h2></div><button className="icon-button" aria-label="Close" disabled={saving} onClick={onClose}><X size={19} /></button></div>
-      <div className="modal-body">
-        {role !== 'Participant' && <label className="form-label">Contributor<input value={name} onChange={(event) => setName(event.target.value)} placeholder="Name or organization" /></label>}
-        <label className="form-label">Purpose<input value={purpose} onChange={(event) => setPurpose(event.target.value)} placeholder="Club support" /></label>
-        <label className="form-label">Amount (NPR)<input type="number" min="1" value={amount} onChange={(event) => setAmount(event.target.value)} placeholder="0" /></label>
-        {error && <div className="event-data-error" role="alert">{error}</div>}
-      </div>
-      <div className="modal-footer">
-        <button className="button button-quiet" disabled={saving} onClick={onClose}>Cancel</button>
-        <button className="button button-quiet" disabled={saving || !isFormReady} onClick={() => void payWithEsewa()}>Pay with eSewa</button>
-        <button className="button button-primary" disabled={saving || !isFormReady} onClick={() => void submit()}>{saving ? 'Saving…' : 'Save donation'} <Check size={15} /></button>
-      </div>
     </div>
   </div>
 }

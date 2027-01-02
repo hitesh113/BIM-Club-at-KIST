@@ -168,3 +168,31 @@ export const getEsewaCallbackState = (search = typeof window === 'undefined' ? '
     transaction_uuid: params.get('transaction_uuid') ?? '',
   }
 }
+
+export const checkEsewaTransactionStatus = async ({
+  transactionUuid,
+  totalAmount,
+  productCode,
+  environment,
+}: {
+  transactionUuid: string
+  totalAmount: number | string
+  productCode?: string
+  environment?: EsewaEnvironment
+}): Promise<{ ok: boolean; status: string; totalAmount: string; transactionUuid: string; refId: string | null }> => {
+  const response = await fetch('/api/esewa/status', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      transaction_uuid: transactionUuid,
+      total_amount: String(totalAmount),
+      product_code: productCode,
+      environment,
+    }),
+  })
+  const body = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    throw new Error(body.message ?? 'Unable to check eSewa transaction status.')
+  }
+  return body
+}

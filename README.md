@@ -34,12 +34,12 @@ Run `npm run test:supabase` to check project reachability. The temporary test se
 
 ## eSewa event registration
 
-Admins and BOD users can create free events or set a paid registration fee in NPR. Participants are redirected to eSewa to pay for paid events; a seat is registered only after the backend validates eSewa's signed completion callback using the callback's `signed_field_names` order (including `signed_field_names` itself when eSewa includes it). The payment API checks the signed-in member, reserves capacity, and confirms payment using a server-only Supabase service-role key. The browser never receives the merchant secret or service-role key.
+Admins and BOD users can create free events or set a paid registration fee in NPR. Participants are redirected to eSewa (ePay v2) to pay for paid events; a seat is registered only after the backend validates eSewa's signed completion callback using the callback's `signed_field_names` order **and** confirms `status === COMPLETE` via eSewa's transaction status API. For sandbox testing, use `EPAYTEST` for both `VITE_ESEWA_MERCHANT_CODE` and `VITE_ESEWA_PRODUCT_CODE`. The payment API checks the signed-in member, reserves capacity, and confirms payment using a server-only Supabase service-role key. The browser never receives the merchant secret or service-role key.
 
 ```env
 VITE_ESEWA_ENV=sandbox
-VITE_ESEWA_MERCHANT_CODE=your-esewa-merchant-code
-VITE_ESEWA_PRODUCT_CODE=BIMCLUB
+VITE_ESEWA_MERCHANT_CODE=EPAYTEST
+VITE_ESEWA_PRODUCT_CODE=EPAYTEST
 VITE_ESEWA_SUCCESS_URL=http://localhost:5173/donations?payment=success
 VITE_ESEWA_FAILURE_URL=http://localhost:5173/donations?payment=failed
 ESEWA_MERCHANT_SECRET=replace-with-your-esewa-secret
